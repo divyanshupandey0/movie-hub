@@ -194,7 +194,7 @@ The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
 
 [![GITHUB](https://img.shields.io/badge/GITHUB-AYUSH-D4AF37?style=for-the-badge&logo=github&logoColor=white&labelColor=101010)](https://github.com/divyanshupandey0)
 &nbsp;
-[![INSTAGRAM](https://img.shields.io/badge/INSTAGRAM-FOLLOW-D4AF37?style=for-the-badge&logo=instagram&logoColor=white&labelColor=101010)](https://www.instagram.com/hey.ayushh01?mdxt=Z3YydDFsdjkwcnFu)
+[![INSTAGRAM](https://img.shields.io/badge/INSTAGRAM-FOLLOW-D4AF37?style=for-the-badge&logo=instagram&logoColor=white&labelColor=101010)](https://www.instagram.com/divyanshu.pandeyy01?mdxt=Z3YydDFsdjkwcnFu)
 &nbsp;
 [![TELEGRAM](https://img.shields.io/badge/TELEGRAM-JOIN-D4AF37?style=for-the-badge&logo=telegram&logoColor=white&labelColor=101010)](https://t.me/movie_hub_officialll)
 &nbsp;
