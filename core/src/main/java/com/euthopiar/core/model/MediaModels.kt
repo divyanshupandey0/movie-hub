@@ -31,6 +31,7 @@ data class MediaItem(
     val genres: List<String> = emptyList(),
     val releaseDate: String? = null,
     val releaseStatus: ReleaseStatus? = null,
+    val isPlaybackSupported: Boolean = true,
 ) {
     fun withEnrichment(
         logoUrl: String? = this.logoUrl,
@@ -42,7 +43,8 @@ data class MediaItem(
         rottenTomatoesRating: String? = this.rottenTomatoesRating,
         genres: List<String> = this.genres,
         releaseDate: String? = this.releaseDate,
-        releaseStatus: ReleaseStatus? = this.releaseStatus
+        releaseStatus: ReleaseStatus? = this.releaseStatus,
+        isPlaybackSupported: Boolean = this.isPlaybackSupported
     ): MediaItem {
         return this.copy(
             logoUrl = logoUrl ?: this.logoUrl,
@@ -54,7 +56,8 @@ data class MediaItem(
             rottenTomatoesRating = rottenTomatoesRating ?: this.rottenTomatoesRating,
             genres = if (genres.isNotEmpty()) genres else this.genres,
             releaseDate = releaseDate ?: this.releaseDate,
-            releaseStatus = releaseStatus ?: this.releaseStatus
+            releaseStatus = releaseStatus ?: this.releaseStatus,
+            isPlaybackSupported = isPlaybackSupported
         )
     }
 }

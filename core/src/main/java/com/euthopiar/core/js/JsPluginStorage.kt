@@ -83,9 +83,28 @@ class JsPluginStorage(private val context: Context) {
     private val _repositoriesFlow = MutableStateFlow<List<String>>(emptyList())
     val repositoriesFlow: StateFlow<List<String>> = _repositoriesFlow.asStateFlow()
 
+    @Volatile
+    private var isInitialized = false
+
+    init {
+        try {
+            loadInitialData()
+            isInitialized = true
+        } catch (_: Throwable) {}
+    }
+
+    suspend fun ensureInitialized() = withContext(Dispatchers.IO) {
+        if (isInitialized && _scrapersFlow.value.isNotEmpty()) return@withContext
+        mutex.withLock {
+            loadInitialData()
+            isInitialized = true
+        }
+    }
+
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
             loadInitialData()
+            isInitialized = true
         }
     }
 

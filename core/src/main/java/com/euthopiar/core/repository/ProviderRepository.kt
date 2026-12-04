@@ -840,11 +840,20 @@ open class ProviderRepository(
             imdbId = imdbId
         )
 
+        val expectedCanonicalKey = com.euthopiar.core.streams.StreamsRepository.canonicalContentKey(
+            type = if (isTv) "tv" else "movie",
+            videoId = mediaId,
+            season = resolvedSeason,
+            episode = resolvedEpisode
+        )
         val hasActiveDebrid = com.euthopiar.core.debrid.DebridManager.hasActiveDebrid()
         val seenUrls = mutableSetOf<String>()
         var sawLoading = false
         com.euthopiar.core.streams.StreamsRepository.uiState
-            .filter { it.requestToken == expectedRequestToken }
+            .filter { state ->
+                state.requestToken == expectedRequestToken ||
+                com.euthopiar.core.streams.StreamsRepository.canonicalContentKeyFromToken(state.requestToken) == expectedCanonicalKey
+            }
             .transformWhile { state ->
                 emit(state)
                 if (state.isAnyLoading || state.groups.any { it.isLoading }) {

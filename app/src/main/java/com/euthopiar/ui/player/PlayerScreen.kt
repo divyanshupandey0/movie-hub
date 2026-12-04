@@ -91,6 +91,8 @@ fun PlayerScreen(
     initialSeason: Int? = null,
     initialEpisode: Int? = null,
     initialYear: Int? = null,
+    selectedServerId: String? = null,
+    selectedStreamUrl: String? = null,
     onBack: () -> Unit,
     onNavigateToPluginManager: (() -> Unit)? = null,
     viewModel: PlayerViewModel = viewModel()
@@ -289,7 +291,7 @@ fun PlayerScreen(
     }
 
     // Load stream on initial launch or key parameter changes
-    LaunchedEffect(mediaId, episodeData, initialSeason, initialEpisode, initialYear) {
+    LaunchedEffect(mediaId, episodeData, initialSeason, initialEpisode, initialYear, selectedServerId, selectedStreamUrl) {
         val mediaType = try {
             if (type != null) MediaType.valueOf(type) else MediaType.MOVIE
         } catch (e: Exception) {
@@ -304,7 +306,9 @@ fun PlayerScreen(
             epTitle = episodeTitle,
             season = initialSeason,
             episode = initialEpisode,
-            year = initialYear
+            year = initialYear,
+            selectedServerId = selectedServerId,
+            selectedStreamUrl = selectedStreamUrl
         )
     }
 

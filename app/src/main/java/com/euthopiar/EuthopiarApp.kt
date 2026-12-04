@@ -39,6 +39,9 @@ class EuthopiarApp : Application(), SingletonImageLoader.Factory {
         // Synchronously initialize JsPluginStorage, AddonRepository, P2P engine, and StreamingSourceManager instances
         com.euthopiar.core.js.JsPluginStorage.getInstance(this)
         com.euthopiar.core.addons.AddonRepository.getInstance(this)
+        com.euthopiar.core.nuvio.NuvioProvider.getInstance(this).initialize()
+        com.euthopiar.core.filmsnaps.FilmSnapsProviderManager.getInstance(this).initialize()
+        com.euthopiar.core.hdhub4u.HDHub4uProvider.getInstance(this).initialize()
         com.euthopiar.core.provider.StreamingSourceManager.getInstance()
         com.euthopiar.core.p2p.P2pStreamingEngine.initialize(this)
         com.euthopiar.core.p2p.P2pSettingsRepository.initialize(this)

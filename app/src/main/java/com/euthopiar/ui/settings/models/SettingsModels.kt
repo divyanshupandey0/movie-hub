@@ -73,6 +73,27 @@ enum class SettingsPage(
         category = SettingsCategory.Ecosystem,
         icon = androidx.compose.material.icons.Icons.Outlined.Extension
     ),
+    Nuvio(
+        route = "settings/nuvio",
+        title = "All-in-One-Nuvio",
+        subtitle = "Nuvio scrapers, status & diagnostics",
+        category = SettingsCategory.Ecosystem,
+        icon = androidx.compose.material.icons.Icons.Outlined.CloudSync
+    ),
+    FilmSnaps(
+        route = "settings/filmsnaps",
+        title = "FilmSnaps Providers",
+        subtitle = "20-Provider audit status, health & toggles",
+        category = SettingsCategory.Ecosystem,
+        icon = androidx.compose.material.icons.Icons.Outlined.MovieFilter
+    ),
+    HDHub4u(
+        route = "settings/hdhub4u",
+        title = "HDHub4u Provider",
+        subtitle = "Catalog search, status & security audit",
+        category = SettingsCategory.Ecosystem,
+        icon = androidx.compose.material.icons.Icons.Outlined.Layers
+    ),
     Storage(
         route = "settings/storage",
         title = "Storage & cache",
@@ -106,7 +127,10 @@ fun SettingsPage.isVisibleFor(profile: UserProfile): Boolean {
     }
     if (profile.isKids) {
         return this != SettingsPage.Integrations &&
-               this != SettingsPage.Plugins
+               this != SettingsPage.Plugins &&
+               this != SettingsPage.Nuvio &&
+               this != SettingsPage.FilmSnaps &&
+               this != SettingsPage.HDHub4u
     }
     return true
 }

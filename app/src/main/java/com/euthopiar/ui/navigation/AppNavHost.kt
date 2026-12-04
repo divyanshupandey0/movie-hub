@@ -40,6 +40,7 @@ import com.euthopiar.core.registry.PluginRegistry
 import com.euthopiar.ui.details.MediaDetailsScreen
 import com.euthopiar.ui.home.HomeScreen
 import com.euthopiar.ui.player.PlayerScreen
+import com.euthopiar.ui.sources.SourceSelectionScreen
 import com.euthopiar.ui.search.SearchScreen
 import com.euthopiar.ui.walkthrough.SpotlightWalkthroughOverlay
 import com.euthopiar.ui.walkthrough.WalkthroughCoordinator
@@ -254,7 +255,7 @@ fun AppNavHost(
     val reduceMotion = LocalReduceMotion.current
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: NavTab.HOME.route
-    val isFullscreen = currentRoute.startsWith("details") || currentRoute.startsWith("player") || currentRoute.startsWith("plugin_manager") || currentRoute.startsWith("settings/")
+    val isFullscreen = currentRoute.startsWith("details") || currentRoute.startsWith("player") || currentRoute.startsWith("sources") || currentRoute.startsWith("plugin_manager") || currentRoute.startsWith("settings/")
 
     val navbarVisible = remember { mutableStateOf(true) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -484,7 +485,7 @@ fun AppNavHost(
                         val episode = if (isTv) (item.episodeNumber ?: 1) else 0
                         val epData = if (isTv) (item.episodeData ?: "${item.mediaId}:$season:$episode") else item.mediaId
                         navController.navigateSafely(
-                            buildPlayerRoute(
+                            buildSourceSelectionRoute(
                                 mediaId = item.mediaId,
                                 provider = item.provider,
                                 type = typeStr,
@@ -505,21 +506,15 @@ fun AppNavHost(
                             history?.mediaType == "ANIME" ||
                             (history?.seasonNumber != null && history.seasonNumber > 0))
                         val typeStr = if (isTv) (history?.mediaType ?: item.type.name) else "MOVIE"
-                        val season = if (isTv) (history?.seasonNumber ?: 1) else 0
-                        val episode = if (isTv) (history?.episodeNumber ?: 1) else 0
-                        val epData = if (isTv) (history?.episodeData ?: "${item.id}:$season:$episode") else item.id
                         val title = history?.title?.ifBlank { item.title } ?: item.title
                         navController.navigateSafely(
-                            buildPlayerRoute(
+                            buildDetailsRoute(
                                 mediaId = item.id,
                                 provider = history?.provider ?: item.provider,
                                 type = typeStr,
-                                episodeData = epData,
-                                mediaTitle = title,
-                                episodeTitle = if (isTv) history?.episodeTitle else null,
-                                season = season,
-                                episode = episode,
-                                year = item.year
+                                title = title,
+                                posterUrl = item.posterUrl ?: item.backdropUrl,
+                                logoUrl = item.logoUrl
                             )
                         )
                     },
@@ -554,7 +549,7 @@ fun AppNavHost(
                         val episode = if (isTv) 1 else 0
                         val epData = if (isTv) "${item.id}:1:1" else item.id
                         navController.navigateSafely(
-                            buildPlayerRoute(
+                            buildSourceSelectionRoute(
                                 mediaId = item.id,
                                 provider = item.provider,
                                 type = typeStr,
@@ -674,8 +669,8 @@ fun AppNavHost(
                             )
                         )
                     },
-                    onPlayMedia = { detail, episode ->
-                        val prov = detail.provider ?: provider ?: "tmdb"
+                    onPlayMedia = { detail, episode, selectedServer ->
+                        val prov = selectedServer?.addonName ?: detail.provider ?: provider ?: "tmdb"
                         val isTv = detail.type != com.euthopiar.core.model.MediaType.LIVE_TV &&
                             (detail.type == com.euthopiar.core.model.MediaType.TV_SERIES || detail.type == com.euthopiar.core.model.MediaType.ANIME)
                         val season = if (isTv) (episode?.seasonNumber ?: 1) else 0
@@ -687,19 +682,41 @@ fun AppNavHost(
                             detail.id
                         }
                         val epTitle = if (isTv) (episode?.title ?: "") else ""
-                        navController.navigateSafely(
-                            buildPlayerRoute(
-                                mediaId = detail.id,
-                                provider = prov,
-                                type = detail.type.name,
-                                episodeData = epData,
-                                mediaTitle = detail.title,
-                                episodeTitle = epTitle,
-                                season = season,
-                                episode = epNum,
-                                year = detail.year
+                        val selectedServerId = selectedServer?.let { "${it.addonName}::${it.name ?: it.title}::${it.quality}::${it.playableDirectUrl ?: it.effectiveMagnetOrHash}" }
+                        val selectedStreamUrl = selectedServer?.playableDirectUrl ?: selectedServer?.effectiveMagnetOrHash
+
+                        if (!selectedStreamUrl.isNullOrBlank()) {
+                            navController.navigateSafely(
+                                buildPlayerRoute(
+                                    mediaId = detail.id,
+                                    provider = prov,
+                                    type = detail.type.name,
+                                    episodeData = epData,
+                                    mediaTitle = detail.title,
+                                    episodeTitle = epTitle,
+                                    season = season,
+                                    episode = epNum,
+                                    year = detail.year,
+                                    selectedServerId = selectedServerId,
+                                    selectedStreamUrl = selectedStreamUrl
+                                )
                             )
-                        )
+                        } else {
+                            navController.navigateSafely(
+                                buildSourceSelectionRoute(
+                                    mediaId = detail.id,
+                                    provider = prov,
+                                    type = detail.type.name,
+                                    episodeData = epData,
+                                    mediaTitle = detail.title,
+                                    episodeTitle = epTitle,
+                                    season = season,
+                                    episode = epNum,
+                                    year = detail.year,
+                                    imdbId = detail.imdbId
+                                )
+                            )
+                        }
                     },
                     onNavigateToPluginManager = {
                         navController.navigateSafely("settings/plugins")
@@ -708,7 +725,7 @@ fun AppNavHost(
             }
 
             composable(
-                route = "player/{mediaId}?provider={provider}&type={type}&episodeData={episodeData}&mediaTitle={mediaTitle}&episodeTitle={episodeTitle}&season={season}&episode={episode}&year={year}",
+                route = "sources/{mediaId}?provider={provider}&type={type}&episodeData={episodeData}&mediaTitle={mediaTitle}&episodeTitle={episodeTitle}&season={season}&episode={episode}&year={year}&imdbId={imdbId}",
                 arguments = listOf(
                     navArgument("mediaId") { type = NavType.StringType },
                     navArgument("provider") { type = NavType.StringType; nullable = true; defaultValue = null },
@@ -718,7 +735,8 @@ fun AppNavHost(
                     navArgument("episodeTitle") { type = NavType.StringType; nullable = true; defaultValue = null },
                     navArgument("season") { type = NavType.IntType; defaultValue = -1 },
                     navArgument("episode") { type = NavType.IntType; defaultValue = -1 },
-                    navArgument("year") { type = NavType.IntType; defaultValue = -1 }
+                    navArgument("year") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("imdbId") { type = NavType.StringType; nullable = true; defaultValue = null }
                 ),
                 enterTransition = { fadeIn(animationSpec = tween(200)) },
                 exitTransition = { fadeOut(animationSpec = tween(200)) },
@@ -742,6 +760,101 @@ fun AppNavHost(
                 val episode = if (isTv && rawEpisode >= 0) rawEpisode else null
                 val rawYear = backStackEntry.arguments?.getInt("year") ?: -1
                 val year = if (rawYear > 0) rawYear else null
+                val rawImdbId = backStackEntry.arguments?.getString("imdbId")
+                val imdbId = rawImdbId?.takeIf { it.isNotBlank() }
+
+                SourceSelectionScreen(
+                    mediaId = mediaId,
+                    provider = provider,
+                    type = type,
+                    episodeData = episodeData,
+                    mediaTitle = mediaTitle,
+                    episodeTitle = episodeTitle,
+                    initialSeason = season,
+                    initialEpisode = episode,
+                    initialYear = year,
+                    imdbId = imdbId,
+                    onBack = {
+                        val currentEntry = navController.currentBackStackEntry
+                        if (currentEntry != null && currentEntry.lifecycle.currentState != Lifecycle.State.RESUMED) {
+                            return@SourceSelectionScreen
+                        }
+                        val popped = navController.popBackStack()
+                        if (!popped) {
+                            navController.navigateSafely(NavTab.HOME.route) {
+                                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    },
+                    onSelectSource = { streamSource, optSeason, optEpisode, optEpTitle ->
+                        com.euthopiar.core.streams.StreamsRepository.lastSelectedStream = streamSource
+                        val targetSeason = optSeason ?: season ?: (if (isTv) 1 else 0)
+                        val targetEpisode = optEpisode ?: episode ?: (if (isTv) 1 else 0)
+                        val epDataTarget = if (isTv) "$mediaId:$targetSeason:$targetEpisode" else (episodeData ?: mediaId)
+                        val selectedServerId = "${streamSource.addonName}::${streamSource.quality}::${streamSource.playableDirectUrl ?: streamSource.effectiveMagnetOrHash}"
+                        val selectedStreamUrl = streamSource.playableDirectUrl ?: streamSource.effectiveMagnetOrHash
+                        navController.navigateSafely(
+                            buildPlayerRoute(
+                                mediaId = mediaId,
+                                provider = streamSource.addonName ?: provider,
+                                type = type,
+                                episodeData = epDataTarget,
+                                mediaTitle = mediaTitle,
+                                episodeTitle = optEpTitle ?: episodeTitle,
+                                season = targetSeason,
+                                episode = targetEpisode,
+                                year = year,
+                                selectedServerId = selectedServerId,
+                                selectedStreamUrl = selectedStreamUrl
+                            )
+                        )
+                    }
+                )
+            }
+
+            composable(
+                route = "player/{mediaId}?provider={provider}&type={type}&episodeData={episodeData}&mediaTitle={mediaTitle}&episodeTitle={episodeTitle}&season={season}&episode={episode}&year={year}&selectedServerId={selectedServerId}&selectedStreamUrl={selectedStreamUrl}",
+                arguments = listOf(
+                    navArgument("mediaId") { type = NavType.StringType },
+                    navArgument("provider") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("type") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("episodeData") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("mediaTitle") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("episodeTitle") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("season") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("episode") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("year") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("selectedServerId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                    navArgument("selectedStreamUrl") { type = NavType.StringType; nullable = true; defaultValue = null }
+                ),
+                enterTransition = { fadeIn(animationSpec = tween(200)) },
+                exitTransition = { fadeOut(animationSpec = tween(200)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(200)) },
+                popExitTransition = { fadeOut(animationSpec = tween(200)) }
+            ) { backStackEntry ->
+                val rawMediaId = backStackEntry.arguments?.getString("mediaId") ?: return@composable
+                val mediaId = safeDecode(rawMediaId)
+                val provider = backStackEntry.arguments?.getString("provider")
+                val type = backStackEntry.arguments?.getString("type")
+                val rawEpData = backStackEntry.arguments?.getString("episodeData")
+                val episodeData = rawEpData?.takeIf { it.isNotBlank() }
+                val rawTitle = backStackEntry.arguments?.getString("mediaTitle")
+                val mediaTitle = rawTitle?.takeIf { it.isNotBlank() }
+                val isTv = type == "TV_SERIES" || type == "ANIME"
+                val rawEpTitle = backStackEntry.arguments?.getString("episodeTitle")
+                val episodeTitle = if (isTv) rawEpTitle?.takeIf { it.isNotBlank() } else null
+                val rawSeason = backStackEntry.arguments?.getInt("season") ?: -1
+                val rawEpisode = backStackEntry.arguments?.getInt("episode") ?: -1
+                val season = if (isTv && rawSeason >= 0) rawSeason else null
+                val episode = if (isTv && rawEpisode >= 0) rawEpisode else null
+                val rawYear = backStackEntry.arguments?.getInt("year") ?: -1
+                val year = if (rawYear > 0) rawYear else null
+                val rawServerId = backStackEntry.arguments?.getString("selectedServerId")
+                val selectedServerId = rawServerId?.let { safeDecode(it) }?.takeIf { it.isNotBlank() }
+                val rawStreamUrl = backStackEntry.arguments?.getString("selectedStreamUrl")
+                val selectedStreamUrl = rawStreamUrl?.let { safeDecode(it) }?.takeIf { it.isNotBlank() }
 
                 PlayerScreen(
                     mediaId = mediaId,
@@ -753,6 +866,8 @@ fun AppNavHost(
                     initialSeason = season,
                     initialEpisode = episode,
                     initialYear = year,
+                    selectedServerId = selectedServerId,
+                    selectedStreamUrl = selectedStreamUrl,
                     onBack = {
                         val currentEntry = navController.currentBackStackEntry
                         if (currentEntry != null && currentEntry.lifecycle.currentState != Lifecycle.State.RESUMED) {
@@ -795,7 +910,7 @@ fun AppNavHost(
                         val s = if (isTv) (season ?: 1) else 0
                         val ep = if (isTv) (episode ?: 1) else 0
                         navController.navigateSafely(
-                            buildPlayerRoute(
+                            buildSourceSelectionRoute(
                                 mediaId = mediaId,
                                 provider = providerName,
                                 type = type.name,
@@ -875,7 +990,7 @@ fun AppNavHost(
                         val s = if (isTv) (season ?: 1) else 0
                         val ep = if (isTv) (episode ?: 1) else 0
                         navController.navigateSafely(
-                            buildPlayerRoute(
+                            buildSourceSelectionRoute(
                                 mediaId = mediaId,
                                 provider = providerName,
                                 type = type.name,
@@ -1102,6 +1217,126 @@ fun AppNavHost(
                 com.euthopiar.ui.settings.pages.PluginsSettingsPage(
                     onBack = { navController.popBackStack() },
                     onNavigateToRepo = { repoRoute -> navController.navigateSafely(repoRoute) }
+                )
+            }
+
+            composable(
+                route = "settings/nuvio",
+                enterTransition = {
+                    if (reduceMotion) fadeIn(animationSpec = tween(180)) else slideInHorizontally(
+                        initialOffsetX = { it },
+                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(200))
+                },
+                exitTransition = {
+                    if (reduceMotion) {
+                        fadeOut(animationSpec = tween(180))
+                    } else {
+                        slideOutHorizontally(
+                            targetOffsetX = { -it / 4 },
+                            animationSpec = tween(280, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(200))
+                    }
+                },
+                popEnterTransition = {
+                    if (reduceMotion) {
+                        fadeIn(animationSpec = tween(180))
+                    } else {
+                        slideInHorizontally(
+                            initialOffsetX = { -it / 4 },
+                            animationSpec = tween(250, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(200))
+                    }
+                },
+                popExitTransition = {
+                    if (reduceMotion) fadeOut(animationSpec = tween(140)) else slideOutHorizontally(
+                        targetOffsetX = { it },
+                        animationSpec = tween(160, easing = FastOutLinearInEasing)
+                    ) + fadeOut(animationSpec = tween(140))
+                }
+            ) {
+                com.euthopiar.ui.settings.pages.NuvioSettingsPage(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(
+                route = "settings/filmsnaps",
+                enterTransition = {
+                    if (reduceMotion) fadeIn(animationSpec = tween(180)) else slideInHorizontally(
+                        initialOffsetX = { it },
+                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(200))
+                },
+                exitTransition = {
+                    if (reduceMotion) {
+                        fadeOut(animationSpec = tween(180))
+                    } else {
+                        slideOutHorizontally(
+                            targetOffsetX = { -it / 4 },
+                            animationSpec = tween(280, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(200))
+                    }
+                },
+                popEnterTransition = {
+                    if (reduceMotion) {
+                        fadeIn(animationSpec = tween(180))
+                    } else {
+                        slideInHorizontally(
+                            initialOffsetX = { -it / 4 },
+                            animationSpec = tween(250, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(200))
+                    }
+                },
+                popExitTransition = {
+                    if (reduceMotion) fadeOut(animationSpec = tween(140)) else slideOutHorizontally(
+                        targetOffsetX = { it },
+                        animationSpec = tween(160, easing = FastOutLinearInEasing)
+                    ) + fadeOut(animationSpec = tween(140))
+                }
+            ) {
+                com.euthopiar.ui.settings.pages.FilmSnapsSettingsPage(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(
+                route = "settings/hdhub4u",
+                enterTransition = {
+                    if (reduceMotion) fadeIn(animationSpec = tween(180)) else slideInHorizontally(
+                        initialOffsetX = { it },
+                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(200))
+                },
+                exitTransition = {
+                    if (reduceMotion) {
+                        fadeOut(animationSpec = tween(180))
+                    } else {
+                        slideOutHorizontally(
+                            targetOffsetX = { -it / 4 },
+                            animationSpec = tween(280, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(200))
+                    }
+                },
+                popEnterTransition = {
+                    if (reduceMotion) {
+                        fadeIn(animationSpec = tween(180))
+                    } else {
+                        slideInHorizontally(
+                            initialOffsetX = { -it / 4 },
+                            animationSpec = tween(250, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(200))
+                    }
+                },
+                popExitTransition = {
+                    if (reduceMotion) fadeOut(animationSpec = tween(140)) else slideOutHorizontally(
+                        targetOffsetX = { it },
+                        animationSpec = tween(160, easing = FastOutLinearInEasing)
+                    ) + fadeOut(animationSpec = tween(140))
+                }
+            ) {
+                com.euthopiar.ui.settings.pages.HDHub4uSettingsPage(
+                    onBack = { navController.popBackStack() }
                 )
             }
 
@@ -1474,7 +1709,9 @@ internal fun buildPlayerRoute(
     episodeTitle: String? = null,
     season: Int = -1,
     episode: Int = -1,
-    year: Int? = null
+    year: Int? = null,
+    selectedServerId: String? = null,
+    selectedStreamUrl: String? = null
 ): String {
     val safeId = mediaId.trim().ifBlank { "unknown" }
     val encodedMediaId = safeDoubleEncode(safeId)
@@ -1485,5 +1722,32 @@ internal fun buildPlayerRoute(
     val encodedTitle = mediaTitle?.let { rfc3986Encode(it) } ?: ""
     val encodedEpTitle = episodeTitle?.let { rfc3986Encode(it) } ?: ""
     val yearParam = if (year != null && year > 0) "&year=$year" else ""
-    return "player/$encodedMediaId?provider=$encodedProv&type=$typeStr&episodeData=$encodedEpData&mediaTitle=$encodedTitle&episodeTitle=$encodedEpTitle&season=$season&episode=$episode$yearParam"
+    val serverParam = if (!selectedServerId.isNullOrBlank()) "&selectedServerId=${rfc3986Encode(selectedServerId)}" else ""
+    val streamParam = if (!selectedStreamUrl.isNullOrBlank()) "&selectedStreamUrl=${rfc3986Encode(selectedStreamUrl)}" else ""
+    return "player/$encodedMediaId?provider=$encodedProv&type=$typeStr&episodeData=$encodedEpData&mediaTitle=$encodedTitle&episodeTitle=$encodedEpTitle&season=$season&episode=$episode$yearParam$serverParam$streamParam"
+}
+
+internal fun buildSourceSelectionRoute(
+    mediaId: String,
+    provider: String? = null,
+    type: String? = null,
+    episodeData: String? = null,
+    mediaTitle: String? = null,
+    episodeTitle: String? = null,
+    season: Int = -1,
+    episode: Int = -1,
+    year: Int? = null,
+    imdbId: String? = null
+): String {
+    val safeId = mediaId.trim().ifBlank { "unknown" }
+    val encodedMediaId = safeDoubleEncode(safeId)
+    val prov = if (provider.isNullOrBlank()) "tmdb" else provider
+    val encodedProv = rfc3986Encode(prov)
+    val typeStr = type ?: "MOVIE"
+    val encodedEpData = episodeData?.let { rfc3986Encode(it) } ?: ""
+    val encodedTitle = mediaTitle?.let { rfc3986Encode(it) } ?: ""
+    val encodedEpTitle = episodeTitle?.let { rfc3986Encode(it) } ?: ""
+    val yearParam = if (year != null && year > 0) "&year=$year" else ""
+    val imdbParam = if (!imdbId.isNullOrBlank()) "&imdbId=${rfc3986Encode(imdbId)}" else ""
+    return "sources/$encodedMediaId?provider=$encodedProv&type=$typeStr&episodeData=$encodedEpData&mediaTitle=$encodedTitle&episodeTitle=$encodedEpTitle&season=$season&episode=$episode$yearParam$imdbParam"
 }

@@ -493,6 +493,42 @@ fun SettingsRootScreen(
                                 )
                             }
                         }
+                    }
+
+                    item(key = "row_nuvio") {
+                        StaggeredEnterRow(index = 5, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                            SettingsHairlineRow(
+                                title = SettingsPage.Nuvio.title,
+                                subtitle = SettingsPage.Nuvio.subtitle,
+                                icon = SettingsPage.Nuvio.icon,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
+                                onClick = { onNavigateToPage(SettingsPage.Nuvio.route) }
+                            )
+                        }
+                    }
+
+                    item(key = "row_filmsnaps") {
+                        StaggeredEnterRow(index = 6, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                            SettingsHairlineRow(
+                                title = SettingsPage.FilmSnaps.title,
+                                subtitle = SettingsPage.FilmSnaps.subtitle,
+                                icon = SettingsPage.FilmSnaps.icon,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
+                                onClick = { onNavigateToPage(SettingsPage.FilmSnaps.route) }
+                            )
+                        }
+                    }
+
+                    item(key = "row_hdhub4u") {
+                        StaggeredEnterRow(index = 7, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                            SettingsHairlineRow(
+                                title = SettingsPage.HDHub4u.title,
+                                subtitle = SettingsPage.HDHub4u.subtitle,
+                                icon = SettingsPage.HDHub4u.icon,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
+                                onClick = { onNavigateToPage(SettingsPage.HDHub4u.route) }
+                            )
+                        }
                         Spacer(modifier = Modifier.height(26.dp))
                     }
                 }

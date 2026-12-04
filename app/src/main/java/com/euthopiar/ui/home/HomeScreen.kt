@@ -119,6 +119,7 @@ fun HomeScreen(
     val playbackHistoryMap by viewModel.playbackHistoryMap.collectAsState()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsState()
     val watchlistItems by viewModel.watchlistItems.collectAsState()
+    val recentlyAddedMovies by viewModel.recentlyAddedMovies.collectAsState()
     val watchlistStatusMap by viewModel.watchlistStatusMap.collectAsState()
     val selectedTab by viewModel.selectedTab.collectAsState()
     val top10Style by viewModel.top10Style.collectAsState()
@@ -562,6 +563,30 @@ fun HomeScreen(
                                             modifier = Modifier.staggeredEntrance(
                                                 tabKey = "persistent_home_rows",
                                                 rowIndex = 0,
+                                                isEntering = true,
+                                                isFirstComposition = isFirstHomeComposition,
+                                                reduceMotion = isReducedMotion
+                                            )
+                                        )
+                                    }
+                                }
+
+                                // 3.1 RECENTLY ADDED MOVIES Section (Directly below Continue Watching)
+                                if (recentlyAddedMovies.isNotEmpty()) {
+                                    item(key = "recently_added_movies_row", contentType = "catalog_row") {
+                                        ContentRow(
+                                            row = com.euthopiar.core.model.CatalogRow(
+                                                title = "RECENTLY ADDED MOVIES",
+                                                items = recentlyAddedMovies,
+                                                subtitle = "Latest additions to Movie Hub",
+                                                eyebrow = "RECENT"
+                                            ),
+                                            sectionLabelStyle = sectionLabelStyle,
+                                            onItemClick = { onMediaClick(it) },
+                                            onItemLongClick = { quickActionItem = it },
+                                            modifier = Modifier.staggeredEntrance(
+                                                tabKey = "persistent_home_rows",
+                                                rowIndex = 1,
                                                 isEntering = true,
                                                 isFirstComposition = isFirstHomeComposition,
                                                 reduceMotion = isReducedMotion

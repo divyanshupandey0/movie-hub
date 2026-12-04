@@ -524,7 +524,7 @@ object PlayerPlaybackNetworking {
                 val duration = System.currentTimeMillis() - start
                 val code = response.code
                 val isSuccess = code in 200..299 || code == 206 || code in 300..308
-                val cType = response.header("Content-Type")
+                val cType = response.header("Content-Type")?.lowercase()
                 val cLen = response.header("Content-Length")?.toLongOrNull()
 
                 if (!isSuccess) {
@@ -536,8 +536,40 @@ object PlayerPlaybackNetworking {
                     )
                 }
 
+                val peekBytes = try { response.peekBody(1024).bytes() } catch (_: Throwable) { ByteArray(0) }
+                val peekString = if (peekBytes.isNotEmpty()) String(peekBytes, Charsets.UTF_8).trim() else ""
+
+                // Detect HTML error or redirect pages masquerading as media streams
+                val isHtml = cType?.contains("text/html") == true ||
+                             cType?.contains("application/xhtml") == true ||
+                             peekString.startsWith("<!doctype html", ignoreCase = true) ||
+                             peekString.startsWith("<html", ignoreCase = true) ||
+                             (peekString.contains("<head>", ignoreCase = true) && peekString.contains("<body>", ignoreCase = true))
+
+                if (isHtml) {
+                    return@withContext StreamValidationResult(
+                        isValid = false,
+                        statusCode = code,
+                        latencyMs = duration,
+                        contentType = cType,
+                        errorMessage = "Invalid stream: server returned an HTML error/landing page instead of a media stream"
+                    )
+                }
+
+                // If HLS (.m3u8), verify manifest header starts with #EXTM3U or standard playlist tag
+                val isHls = clean.contains(".m3u8", ignoreCase = true) || cType?.contains("mpegurl") == true
+                if (isHls && peekString.isNotBlank() && !peekString.startsWith("#EXTM3U") && !peekString.startsWith("#EXT-X-STREAM-INF")) {
+                    return@withContext StreamValidationResult(
+                        isValid = false,
+                        statusCode = code,
+                        latencyMs = duration,
+                        contentType = cType,
+                        errorMessage = "Invalid HLS manifest: missing #EXTM3U header"
+                    )
+                }
+
                 // If HLS .m3u8, probe audio tracks
-                val verifiedLangs = if (clean.contains(".m3u8", ignoreCase = true) || cType?.contains("mpegurl", ignoreCase = true) == true) {
+                val verifiedLangs = if (isHls) {
                     com.euthopiar.core.streams.AudioLanguageDiscovery.probeHlsAudioTracks(clean, headers)
                 } else if (clean.contains(".mp4", ignoreCase = true) || clean.contains(".mkv", ignoreCase = true)) {
                     com.euthopiar.core.streams.AudioLanguageDiscovery.probeContainerAudioTracks(clean, headers)

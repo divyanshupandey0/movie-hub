@@ -191,6 +191,38 @@ fun List<StreamItem>.deduplicated(): List<StreamItem> {
     }
 }
 
+fun StreamItem.toStreamSource(overrideServerName: String? = null): com.euthopiar.core.model.StreamSource {
+    val effectiveUrl = playableDirectUrl ?: effectiveMagnetOrHash ?: url.orEmpty()
+    val isHls = container == StreamContainer.HLS || effectiveUrl.contains(".m3u8", ignoreCase = true)
+    return com.euthopiar.core.model.StreamSource(
+        url = effectiveUrl,
+        serverName = overrideServerName ?: sourceName ?: addonName,
+        resolutionLabel = quality ?: "Direct",
+        quality = quality ?: "Direct",
+        isM3u8 = isHls,
+        headers = headers,
+        responseHeaders = responseHeaders,
+        infoHash = infoHash,
+        seeders = seeders,
+        fileIdx = fileIdx,
+        addonId = addonId,
+        addonName = addonName,
+        container = container,
+        size = size,
+        isCached = isCached,
+        trackers = trackers,
+        subtitles = (subtitles + externalSubtitles).map {
+            com.euthopiar.core.model.SubtitleTrack(
+                url = it.url,
+                language = it.language,
+                headers = it.headers ?: emptyMap(),
+                name = it.name ?: it.language
+            )
+        },
+        isLive = isLive
+    )
+}
+
 internal sealed interface StreamLoadCompletion {
     data class Addon(val group: AddonStreamGroup) : StreamLoadCompletion
     data class PluginScraper(

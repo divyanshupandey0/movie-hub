@@ -58,6 +58,12 @@ class MediaDetailsViewModel(
     private val _selectedAudioType = MutableStateFlow(com.euthopiar.core.model.AudioReleaseType.SUB)
     val selectedAudioType: StateFlow<com.euthopiar.core.model.AudioReleaseType> = _selectedAudioType.asStateFlow()
 
+    val streamsUiState: StateFlow<com.euthopiar.core.streams.StreamsUiState> =
+        com.euthopiar.core.streams.StreamsRepository.uiState
+
+    private val _selectedEpisodeForServers = MutableStateFlow<EpisodeItem?>(null)
+    val selectedEpisodeForServers: StateFlow<EpisodeItem?> = _selectedEpisodeForServers.asStateFlow()
+
     fun selectAudioType(type: com.euthopiar.core.model.AudioReleaseType) {
         _selectedAudioType.value = type
     }
@@ -211,6 +217,12 @@ class MediaDetailsViewModel(
                 _cast.value = detail.cast
                 _uiState.value = MediaDetailsUiState.Success(detail)
 
+                val initialEp = if ((detail.type == MediaType.TV_SERIES || detail.type == MediaType.ANIME) && detail.episodes.isNotEmpty()) {
+                    detail.episodes.firstOrNull { it.seasonNumber == _selectedSeason.value } ?: detail.episodes.firstOrNull()
+                } else null
+                _selectedEpisodeForServers.value = initialEp
+                loadServers(detail, initialEp, forceRefresh = false)
+
                 // 2. Asynchronously enrich cast members in the background without gating the UI
                 launch {
                     try {
@@ -239,6 +251,39 @@ class MediaDetailsViewModel(
     fun selectSeason(season: Int) {
         hasUserManuallySelectedSeason = true
         _selectedSeason.value = season
+        val currentDetail = (_uiState.value as? MediaDetailsUiState.Success)?.detail
+        if (currentDetail != null) {
+            val firstEp = currentDetail.episodes.firstOrNull { it.seasonNumber == season }
+            if (firstEp != null) {
+                selectEpisodeForServers(currentDetail, firstEp)
+            }
+        }
+    }
+
+    fun selectEpisodeForServers(detail: MediaDetail, episode: EpisodeItem) {
+        _selectedEpisodeForServers.value = episode
+        loadServers(detail, episode, forceRefresh = true)
+    }
+
+    fun loadServers(detail: MediaDetail, episode: EpisodeItem? = null, forceRefresh: Boolean = false) {
+        val isTv = detail.type != MediaType.LIVE_TV &&
+            (detail.type == MediaType.TV_SERIES || detail.type == MediaType.ANIME)
+        val normType = if (isTv) "tv" else if (detail.type == MediaType.LIVE_TV) "live" else "movie"
+        val targetEpisode = if (isTv) {
+            episode ?: _selectedEpisodeForServers.value ?: detail.episodes.firstOrNull { it.seasonNumber == _selectedSeason.value } ?: detail.episodes.firstOrNull()
+        } else null
+        _selectedEpisodeForServers.value = targetEpisode
+
+        com.euthopiar.core.streams.StreamsRepository.load(
+            type = normType,
+            videoId = detail.id,
+            season = targetEpisode?.seasonNumber,
+            episode = targetEpisode?.episodeNumber,
+            title = detail.title,
+            year = detail.year,
+            forceRefresh = forceRefresh,
+            imdbId = detail.imdbId
+        )
     }
 
     fun setWatchlistCategory(status: String, onError: ((String) -> Unit)? = null) {

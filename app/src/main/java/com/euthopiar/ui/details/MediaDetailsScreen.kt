@@ -38,6 +38,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -118,8 +119,15 @@ import com.euthopiar.ui.details.sheets.MediaDetailsActionSheet
 import com.euthopiar.ui.details.sheets.SheetScreen
 import com.euthopiar.ui.library.components.AddToPlaylistSheet
 import com.euthopiar.ui.library.sanitizeTitle
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -237,7 +245,7 @@ fun MediaDetailsScreen(
     depth: Int = 1,
     onBack: () -> Unit,
     onCloseToRoot: (() -> Unit)? = null,
-    onPlayMedia: (detail: MediaDetail, episode: EpisodeItem?) -> Unit = { _, _ -> },
+    onPlayMedia: (detail: MediaDetail, episode: EpisodeItem?, selectedServer: com.euthopiar.core.streams.StreamItem?) -> Unit = { _, _, _ -> },
     onNavigateToMedia: ((MediaItem) -> Unit)? = null,
     onNavigateToPluginManager: (() -> Unit)? = null,
     viewModel: MediaDetailsViewModel = viewModel(),
@@ -277,12 +285,12 @@ fun MediaDetailsScreen(
         }
     }
 
-    val handlePlayRequest: (detail: MediaDetail, episode: EpisodeItem?) -> Unit = remember(hasAnyStreamProviders, onPlayMedia) {
+    val handlePlayRequest: (detail: MediaDetail, episode: EpisodeItem?) -> Unit = remember(hasAnyStreamProviders) {
         { d, ep ->
             if (!hasAnyStreamProviders) {
                 showNoPluginsDialog = true
             } else {
-                safeNavigate { onPlayMedia(d, ep) }
+                safeNavigate { onPlayMedia(d, ep, null) }
             }
         }
     }
@@ -402,7 +410,11 @@ fun MediaDetailsScreen(
                         detail.url.contains("stremio_type:channel", ignoreCase = true) ||
                         detail.url.contains("stremio_type:tv_channel", ignoreCase = true) ||
                         detail.url.contains("stremio_type:live", ignoreCase = true)
-                    val isTv = !isLiveTv && (detail.type == MediaType.TV_SERIES || detail.type == MediaType.ANIME)
+                    val isTv = !isLiveTv && (detail.type == MediaType.TV_SERIES || detail.type == MediaType.ANIME || detail.episodes.isNotEmpty())
+                    val tabTitles = remember(isTv) {
+                        if (isTv) listOf("Episodes", "Details & Cast", "More like this")
+                        else listOf("Details & Cast", "More like this")
+                    }
 
                     // Target episode and resume point calculation
                     val (targetEpisodeForPlay, resumePlaybackForPlay) = remember(detail, selectedSeason, episodePlaybackMap, latestPlayback) {
@@ -545,6 +557,40 @@ fun MediaDetailsScreen(
                                     )
 
                                     Spacer(modifier = Modifier.height(Dimens.spacing16))
+
+                                    if (detail.provider.equals("HDHub4u", ignoreCase = true) || detail.synopsis?.contains("HDHub4u", ignoreCase = true) == true) {
+                                        Spacer(modifier = Modifier.height(Dimens.spacing12))
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF2E1C14))
+                                                .border(1.dp, Color(0xFFFFB300).copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                                .padding(12.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Info,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFFFB300),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "HDHub4u Catalog Item: Direct playback is unavailable through HDHub4u (no authorized streaming API). Playback relies on streams discovered via active addons.",
+                                                    style = TextStyle(
+                                                        fontFamily = AppFontFamily,
+                                                        fontSize = 11.5.sp,
+                                                        color = Color(0xFFFFE082),
+                                                        lineHeight = 16.sp
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(Dimens.spacing12))
+                                    }
 
                                     ExpandableOverview(overview = detail.synopsis)
                                 }
@@ -883,7 +929,41 @@ fun MediaDetailsScreen(
 
                                         Spacer(modifier = Modifier.height(Dimens.spacing16))
 
-                                        ExpandableOverview(overview = detail.synopsis)
+                                        if (detail.provider.equals("HDHub4u", ignoreCase = true) || detail.synopsis?.contains("HDHub4u", ignoreCase = true) == true) {
+                                        Spacer(modifier = Modifier.height(Dimens.spacing12))
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF2E1C14))
+                                                .border(1.dp, Color(0xFFFFB300).copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                                .padding(12.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Info,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFFFB300),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "HDHub4u Catalog Item: Direct playback is unavailable through HDHub4u (no authorized streaming API). Playback relies on streams discovered via active addons.",
+                                                    style = TextStyle(
+                                                        fontFamily = AppFontFamily,
+                                                        fontSize = 11.5.sp,
+                                                        color = Color(0xFFFFE082),
+                                                        lineHeight = 16.sp
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(Dimens.spacing12))
+                                    }
+
+                                    ExpandableOverview(overview = detail.synopsis)
                                     }
                                 }
 
@@ -917,7 +997,8 @@ fun MediaDetailsScreen(
 
                                 // 3b. Episodes: virtualized as real LazyColumn items so that series with
                                 // hundreds/thousands of episodes only compose the visible rows.
-                                if (isTv && selectedTabIndex == 0) {
+                                val isEpisodesTabSelected = isTv && tabTitles.getOrNull(selectedTabIndex) == "Episodes"
+                                if (isEpisodesTabSelected) {
                                     item(key = "episodes_header") {
                                         Box(modifier = Modifier.background(screenBg)) {
                                             EpisodesTabContent(
@@ -1046,13 +1127,9 @@ fun MediaDetailsScreen(
                                         .zIndex(14f)
                                         .background(screenBg)
                                 ) {
-                                    val tabTitles = remember(isTv) {
-                                        if (isTv) listOf("Episodes", "Details & Cast", "More like this")
-                                        else listOf("Details & Cast", "More like this")
-                                    }
                                     AppTabRow(
                                         tabs = tabTitles,
-                                        selectedTabIndex = selectedTabIndex,
+                                        selectedTabIndex = selectedTabIndex.coerceIn(0, (tabTitles.size - 1).coerceAtLeast(0)),
                                         onTabSelected = { selectedTabIndex = it }
                                     )
                                 }
@@ -2741,7 +2818,7 @@ private fun DetailsTabsContent(
             when (title) {
                 "Episodes" -> {
                     // Rendered here for tablet two-column layout. On phone, LazyColumn virtualizes below tabs_content.
-                    if (renderEpisodes || displayedEpisodes.isNotEmpty() || totalEpisodesCount > 0) {
+                    if (renderEpisodes) {
                         var expandedEpId by remember(selectedSeason, selectedChunkIndex) { mutableStateOf<String?>(null) }
                         EpisodesTabContent(
                             selectedSeason = selectedSeason,

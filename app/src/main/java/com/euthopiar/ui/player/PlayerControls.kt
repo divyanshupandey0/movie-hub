@@ -1289,17 +1289,6 @@ fun PlayerActionDock(
                 )
             }
 
-            // 3. Sources ("Stream") Button
-            DockBareIcon(
-                iconRes = R.drawable.ic_player_sources,
-                contentDescription = "Stream Sources",
-                hasDot = activeSidePanel == PlayerSidePanelType.SOURCES,
-                onClick = {
-                    isExpanded = false
-                    onOpenSources()
-                }
-            )
-
             // 4. Episodes (TV Series only, hidden for movies)
             if (isTvSeries) {
                 DockBareIcon(

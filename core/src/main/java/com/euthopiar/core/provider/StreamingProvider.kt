@@ -5,17 +5,26 @@ import com.euthopiar.core.model.MediaItem
 import com.euthopiar.core.model.MediaType
 import com.euthopiar.core.streams.StreamItem
 
-enum class ProviderStatus {
-    ACTIVE,
-    DEGRADED,
-    OFFLINE
+enum class ProviderStatus(val displayName: String) {
+    ACTIVE("Active"),
+    DEGRADED("Degraded"),
+    OFFLINE("Offline"),
+    CATALOG_SEARCH_AVAILABLE("Catalog Search Available"),
+    PLAYBACK_SUPPORTED("Playback Supported"),
+    PLAYBACK_UNAVAILABLE("Playback Unavailable"),
+    AUTHORIZATION_REQUIRED("Authorization Required"),
+    PROVIDER_BLOCKED("Provider Blocked"),
+    PROVIDER_ERROR("Provider Error")
 }
 
 data class ProviderHealth(
     val status: ProviderStatus = ProviderStatus.ACTIVE,
     val latencyMs: Long = 0L,
     val errorMessage: String? = null
-)
+) {
+    val isPlaybackReady: Boolean
+        get() = status == ProviderStatus.ACTIVE || status == ProviderStatus.PLAYBACK_SUPPORTED
+}
 
 data class ProviderCapabilities(
     val supportsSearch: Boolean = true,

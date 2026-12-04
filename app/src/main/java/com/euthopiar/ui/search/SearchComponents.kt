@@ -48,6 +48,7 @@ import com.euthopiar.ui.icons.LucideIcons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Movie
@@ -764,11 +765,16 @@ fun BestMatchResultRow(
         MediaType.LIVE_TV -> "Live TV"
     }
 
+    val isDirectPlaybackAvailable = item.isPlaybackSupported && !item.provider.equals("HDHub4u", ignoreCase = true)
+
     val metadata = buildString {
         append(typeLabel)
         item.year?.let { append(" · $it") }
         if (!item.quality.isNullOrBlank()) {
             append(" · ${item.quality}")
+        }
+        if (!isDirectPlaybackAvailable) {
+            append(" · Catalog Only")
         }
     }
 
@@ -836,49 +842,89 @@ fun BestMatchResultRow(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Play pill button with 44dp hit area floor & isolated click consumption
-                Box(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* absorb taps to prevent row click bubbling */ },
-                    contentAlignment = Alignment.CenterStart
-                ) {
+                if (isDirectPlaybackAvailable) {
+                    // Play pill button with 44dp hit area floor & isolated click consumption
                     Box(
                         modifier = Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White)
-                            .tvFocusable(shape = RoundedCornerShape(8.dp))
-                            .playButtonSpringPress(
-                                role = Role.Button,
-                                onClickLabel = "Play ${item.title}",
-                                onClick = onPlay
-                            )
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center
+                            .height(44.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* absorb taps to prevent row click bubbling */ },
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = LucideIcons.Play,
-                                contentDescription = null,
-                                tint = SearchTokens.DarkText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Play",
-                                style = TextStyle(
-                                    fontFamily = AppFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 12.sp,
-                                    color = SearchTokens.DarkText
+                        Box(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White)
+                                .tvFocusable(shape = RoundedCornerShape(8.dp))
+                                .playButtonSpringPress(
+                                    role = Role.Button,
+                                    onClickLabel = "Play ${item.title}",
+                                    onClick = onPlay
                                 )
-                            )
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.Play,
+                                    contentDescription = null,
+                                    tint = SearchTokens.DarkText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Play",
+                                    style = TextStyle(
+                                        fontFamily = AppFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        color = SearchTokens.DarkText
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Non-playable catalog result: explicitly state that playback is unavailable
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFFFB300).copy(alpha = 0.15f))
+                                .border(1.dp, Color(0xFFFFB300).copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFB300),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Catalog Only • Playback Unavailable",
+                                    style = TextStyle(
+                                        fontFamily = AppFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFFFB300)
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -931,11 +977,16 @@ fun CompactResultRow(
         MediaType.LIVE_TV -> "Live TV"
     }
 
+    val isDirectPlaybackAvailable = item.isPlaybackSupported && !item.provider.equals("HDHub4u", ignoreCase = true)
+
     val metadata = buildString {
         append(typeLabel)
         item.year?.let { append(" · $it") }
         if (!item.quality.isNullOrBlank()) {
             append(" · ${item.quality}")
+        }
+        if (!isDirectPlaybackAvailable) {
+            append(" · Catalog Only")
         }
     }
 

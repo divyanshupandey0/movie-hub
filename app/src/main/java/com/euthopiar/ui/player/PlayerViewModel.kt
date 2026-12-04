@@ -21,6 +21,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.euthopiar.core.streams.toStreamSource
 import com.euthopiar.core.network.DohDns
 import com.euthopiar.core.network.AppUserAgent
 import com.euthopiar.core.network.WebViewCookieJar
@@ -167,7 +168,16 @@ data class AudioTrackOption(
     val isAuto: Boolean = false
 )
 
+enum class PlaybackMachineState {
+    INITIALIZING,
+    BUFFERING,
+    READY,
+    PLAYING,
+    FAILED
+}
+
 data class PlayerUiState(
+    val playerState: PlaybackMachineState = PlaybackMachineState.INITIALIZING,
     val isLoading: Boolean = true,
     val isBuffering: Boolean = false,
     val errorMessage: String? = null,
@@ -352,6 +362,37 @@ class PlayerViewModel(
     private var activeRefreshableSource: com.euthopiar.core.streams.RefreshableSource? = null
     private var bufferingStallStartTime: Long? = null
     private var transientIoRetryCount: Int = 0
+    private var bufferingWatchdogJob: Job? = null
+
+    private fun startBufferingWatchdog(timeoutMs: Long = 25_000L) {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = viewModelScope.launch {
+            delay(timeoutMs)
+            if (_uiState.value.isBuffering || _uiState.value.isLoading) {
+                val serverName = _uiState.value.selectedServer?.serverName ?: "Selected server"
+                android.util.Log.e("PlayerViewModel", "Buffering watchdog: $serverName connection timed out after ${timeoutMs}ms")
+                try {
+                    exoPlayer?.stop()
+                } catch (_: Throwable) {}
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        isLoading = false,
+                        isPlaying = false,
+                        playerState = PlaybackMachineState.FAILED,
+                        userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
+                        errorMessage = "$serverName timed out. Please choose another server from the servers list.",
+                        activeSidePanel = PlayerSidePanelType.SOURCES
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelBufferingWatchdog() {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = null
+    }
     private var userExplicitServerSelection: Boolean = false
     private var isCurrentLiveStream: Boolean = false
     @androidx.annotation.VisibleForTesting
@@ -949,20 +990,33 @@ class PlayerViewModel(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val stateStr = when (playbackState) {
+                    Player.STATE_IDLE -> "STATE_IDLE"
+                    Player.STATE_BUFFERING -> "STATE_BUFFERING"
+                    Player.STATE_READY -> "STATE_READY"
+                    Player.STATE_ENDED -> "STATE_ENDED"
+                    else -> "STATE_UNKNOWN($playbackState)"
+                }
+                android.util.Log.d(
+                    "ExoPlayerDiagnostics",
+                    "onPlaybackStateChanged: state=$stateStr, playWhenReady=${player.playWhenReady}, isPlaying=${player.isPlaying}, currentPos=${player.currentPosition}, bufferedPos=${player.bufferedPosition}, uri=${player.currentMediaItem?.localConfiguration?.uri}"
+                )
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         com.euthopiar.core.backend.session.BackendPlaybackSessionManager.getInstance().setBufferingOrSeeking(isBufferingOrSeeking = true)
-                        _uiState.update { it.copy(isBuffering = true) }
+                        startBufferingWatchdog()
+                        _uiState.update { it.copy(isBuffering = true, playerState = PlaybackMachineState.BUFFERING) }
                     }
                     Player.STATE_READY -> {
                         com.euthopiar.core.backend.session.BackendPlaybackSessionManager.getInstance().setBufferingOrSeeking(isBufferingOrSeeking = false)
                         bufferingStallStartTime = null
+                        cancelBufferingWatchdog()
                         com.euthopiar.ui.player.session.PlaybackSessionManager.getInstance().onSeekCompleted(player.currentPosition)
                         val deferredSeek = pendingDeferredSeekMs
                         if (deferredSeek != null && deferredSeek > 0L) {
                             pendingDeferredSeekMs = null
                             player.seekTo(deferredSeek)
-                            _uiState.update { it.copy(isBuffering = true, currentPositionMs = deferredSeek) }
+                            _uiState.update { it.copy(isBuffering = true, currentPositionMs = deferredSeek, playerState = PlaybackMachineState.BUFFERING) }
                             return
                         }
 
@@ -989,6 +1043,7 @@ class PlayerViewModel(
                                             isLoading = false,
                                             isPlaying = false,
                                             isBuffering = false,
+                                            playerState = PlaybackMachineState.FAILED,
                                             errorMessage = "This title is not yet available in full length (only a short ${duration / 60000}m notice/trailer was returned by providers)."
                                         )
                                     }
@@ -1003,6 +1058,7 @@ class PlayerViewModel(
                                 isBuffering = false,
                                 durationMs = duration,
                                 isPlaying = player.isPlaying,
+                                playerState = if (player.isPlaying) PlaybackMachineState.PLAYING else PlaybackMachineState.READY,
                                 userError = null,
                                 errorMessage = null
                             )
@@ -1015,7 +1071,8 @@ class PlayerViewModel(
                         applyNightModeDrc()
                     }
                     Player.STATE_ENDED -> {
-                        _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
+                        cancelBufferingWatchdog()
+                        _uiState.update { it.copy(isBuffering = false, isPlaying = false, playerState = PlaybackMachineState.READY) }
                         playbackSyncCoordinator.onPlaybackEndedOrExited()
                         if (_uiState.value.selectedSleepTimer == SleepTimerOption.END_OF_EPISODE) {
                             _uiState.update { it.copy(selectedSleepTimer = SleepTimerOption.OFF) }
@@ -1025,26 +1082,36 @@ class PlayerViewModel(
                         }
                     }
                     Player.STATE_IDLE -> {
-                        _uiState.update { it.copy(isBuffering = false) }
+                        _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
                     }
                 }
             }
 
             override fun onRenderedFirstFrame() {
+                android.util.Log.d("ExoPlayerDiagnostics", "onRenderedFirstFrame: First video frame rendered successfully, pos=${player.currentPosition}")
                 android.util.Log.d("PlayerViewModel", "onRenderedFirstFrame: First video frame rendered successfully")
                 videoFrameRendered = true
+                cancelBufferingWatchdog()
                 com.euthopiar.core.backend.session.BackendPlaybackSessionManager.getInstance().onFirstFrameRendered()
                 transientIoRetryCount = 0
-                _uiState.update { it.copy(userError = null, errorMessage = null) }
+                _uiState.update { it.copy(userError = null, errorMessage = null, isBuffering = false, isLoading = false, isPlaying = true, playerState = PlaybackMachineState.PLAYING) }
                 updateMediaFormatInfo()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                android.util.Log.d(
+                    "ExoPlayerDiagnostics",
+                    "onIsPlayingChanged: isPlaying=$isPlaying, playbackState=${player.playbackState}, playWhenReady=${player.playWhenReady}, currentPos=${player.currentPosition}"
+                )
+                if (isPlaying) {
+                    cancelBufferingWatchdog()
+                }
                 _uiState.update { 
                     it.copy(
                         isPlaying = isPlaying,
                         isBuffering = if (isPlaying) false else it.isBuffering,
-                        isLoading = if (isPlaying) false else it.isLoading
+                        isLoading = if (isPlaying) false else it.isLoading,
+                        playerState = if (isPlaying) PlaybackMachineState.PLAYING else it.playerState
                     ) 
                 }
                 if (isPlaying) {
@@ -1069,9 +1136,25 @@ class PlayerViewModel(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                cancelBufferingWatchdog()
+                _uiState.update { it.copy(playerState = PlaybackMachineState.FAILED, isPlaying = false, isBuffering = false) }
                 com.euthopiar.core.backend.session.BackendPlaybackSessionManager.getInstance().onPlaybackError(
                     errorCode = error.errorCodeName,
                     errorMessage = error.message
+                )
+                val activeStreamUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val activeServerUrl = _uiState.value.selectedServer?.streamSource?.url
+                val failedTarget = activeServerUrl ?: activeStreamUri
+                if (!failedTarget.isNullOrBlank()) {
+                    com.euthopiar.core.streams.StreamsRepository.recordFailedStream(
+                        urlOrId = failedTarget,
+                        reason = "${error.errorCodeName} (${error.errorCode}): ${error.message}"
+                    )
+                }
+                android.util.Log.e(
+                    "ExoPlayerDiagnostics",
+                    "onPlayerError: code=${error.errorCode} (${error.errorCodeName}), message=${error.message}, cause=${error.cause?.javaClass?.simpleName}: ${error.cause?.message}, currentPos=${player.currentPosition}, bufferedPos=${player.bufferedPosition}, uri=${player.currentMediaItem?.localConfiguration?.uri}",
+                    error
                 )
                 android.util.Log.e("MovieHubStreaming", "ExoPlayer onPlayerError on ${_uiState.value.selectedServer?.serverName}: ${error.errorCodeName} (${error.errorCode}) - ${error.message}", error)
                 android.util.Log.e("PlayerViewModel", "ExoPlayer onPlayerError: ${error.errorCodeName} (${error.errorCode}) - ${error.message}", error)
@@ -1375,6 +1458,14 @@ class PlayerViewModel(
 
             override fun onTracksChanged(tracks: Tracks) {
                 lastReportedTracks = tracks
+                val videoTracks = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    .flatMap { g -> (0 until g.length).map { i -> g.getTrackFormat(i) } }
+                val audioTracks = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                    .flatMap { g -> (0 until g.length).map { i -> g.getTrackFormat(i) } }
+                android.util.Log.d(
+                    "ExoPlayerDiagnostics",
+                    "onTracksChanged: videoTracksCount=${videoTracks.size} (${videoTracks.joinToString { "${it.width}x${it.height}@${it.sampleMimeType}" }}), audioTracksCount=${audioTracks.size} (${audioTracks.joinToString { "${it.language ?: "und"}:${it.sampleMimeType}" }})"
+                )
                 extractExoPlayerTracks(tracks)
             }
 
@@ -1595,12 +1686,39 @@ class PlayerViewModel(
             android.util.Log.d("PlayerViewModel", "Instant failover triggered (0ms) for error: ${error.errorCodeName} - ${error.message}")
         }
         com.euthopiar.ui.player.session.PlaybackSessionManager.getInstance().unlockForFailover()
+        if (userExplicitServerSelection) {
+            android.util.Log.w("PlayerViewModel", "User explicit source selection: blocking auto-switching to another server on error (${error.errorCodeName})")
+            cancelBufferingWatchdog()
+            val httpCode = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+            val readableError = when (httpCode) {
+                401 -> "Authentication required (HTTP 401)"
+                403 -> "Stream link expired or forbidden (HTTP 403)"
+                404 -> "Stream not found on provider (HTTP 404)"
+                410 -> "Stream link has expired (HTTP 410)"
+                429 -> "Provider rate limited (HTTP 429)"
+                null -> error.errorCodeName
+                else -> "HTTP $httpCode error"
+            }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    playerState = PlaybackMachineState.FAILED,
+                    userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
+                    errorMessage = "Playback failed on ${currentServer?.serverName ?: "server"} ($readableError). Please select another server.",
+                    activeSidePanel = PlayerSidePanelType.SOURCES
+                )
+            }
+            return
+        }
         if (!_uiState.value.smartFailoverEnabled) {
             android.util.Log.w("PlayerViewModel", "Smart failover disabled; playback error on ${currentServer?.serverName}: ${error.localizedMessage}", error)
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     isBuffering = false,
+                    playerState = PlaybackMachineState.FAILED,
                     userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
                     errorMessage = null
                 )
@@ -1674,8 +1792,10 @@ class PlayerViewModel(
         epTitle: String? = null,
         season: Int? = null,
         episode: Int? = null,
-        year: Int? = null
-    ) = loadStream(mediaId, episodeData, provider, type, title, epTitle, season, episode, year)
+        year: Int? = null,
+        selectedServerId: String? = null,
+        selectedStreamUrl: String? = null
+    ) = loadStream(mediaId, episodeData, provider, type, title, epTitle, season, episode, year, selectedServerId, selectedStreamUrl)
 
     fun loadStream(
         mediaId: String,
@@ -1686,7 +1806,9 @@ class PlayerViewModel(
         epTitle: String? = null,
         season: Int? = null,
         episode: Int? = null,
-        year: Int? = null
+        year: Int? = null,
+        selectedServerId: String? = null,
+        selectedStreamUrl: String? = null
     ) {
         val sessionToken = currentPlaybackSessionToken.incrementAndGet()
         val isTv = (type == MediaType.TV_SERIES || type == MediaType.ANIME) && type != MediaType.LIVE_TV
@@ -2049,6 +2171,61 @@ class PlayerViewModel(
             hasStartedPlayback = false
             playbackStartTimestampMs = 0L
             autoUpgradedOnce = false
+
+            if (!selectedStreamUrl.isNullOrBlank()) {
+                userExplicitServerSelection = true
+                val matchedStreamItem = com.euthopiar.core.streams.StreamsRepository.findStreamItem(selectedStreamUrl, selectedServerId)
+                    ?: com.euthopiar.core.streams.StreamsRepository.lastSelectedStream?.takeIf {
+                        it.playableDirectUrl == selectedStreamUrl || it.url == selectedStreamUrl || it.effectiveMagnetOrHash == selectedStreamUrl
+                    }
+                val directStreamSource = if (matchedStreamItem != null) {
+                    matchedStreamItem.toStreamSource(provider)
+                } else {
+                    StreamSource(
+                        serverName = provider ?: "Selected Server",
+                        url = selectedStreamUrl,
+                        quality = "Direct",
+                        resolutionLabel = "Direct",
+                        isM3u8 = selectedStreamUrl.contains(".m3u8", ignoreCase = true)
+                    )
+                }
+                val directOption = ServerSourceOption(
+                    id = selectedServerId ?: "direct_${System.currentTimeMillis()}",
+                    serverName = directStreamSource.serverName,
+                    resolutionLabel = directStreamSource.resolutionLabel,
+                    streamSource = directStreamSource,
+                    healthCategory = ServerHealthCategory.EXCELLENT
+                )
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            availableServers = listOf(directOption),
+                            selectedServer = directOption,
+                            isLoading = false,
+                            isBuffering = true,
+                            playerState = PlaybackMachineState.INITIALIZING
+                        )
+                    }
+                    hasStartedPlayback = true
+                    playbackStartTimestampMs = System.currentTimeMillis()
+                    startBufferingWatchdog()
+                    playStreamSource(directStreamSource, directStreamSource.subtitles, seekToPosition = resumePosition, sessionToken = sessionToken)
+                }
+            } else {
+                android.util.Log.w("PlayerViewModel", "Direct play without selected source is completely blocked. Requiring user source selection.")
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isBuffering = false,
+                            errorMessage = "Please select a server from the source selection screen.",
+                            userError = com.euthopiar.ui.util.UserError.SourceUnavailable
+                        )
+                    }
+                }
+                return@launch
+            }
+
             _uiState.update { it.copy(isSearchingStreams = true) }
             try {
                 val hasDebrid = resolveUserHasDebrid()
@@ -2628,11 +2805,17 @@ class PlayerViewModel(
                 val contentType = (source.responseHeaders["Content-Type"]
                     ?: requestHeaders.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value)?.lowercase()
                 when {
-                    isHlsDetected -> {
+                    isHlsDetected || source.container == com.euthopiar.core.model.StreamContainer.HLS -> {
                         setMimeType(MimeTypes.APPLICATION_M3U8)
                     }
                     source.container == com.euthopiar.core.model.StreamContainer.DASH || isDashStream(cleanStreamUrl, source.container) || contentType?.contains("dash") == true || contentType?.contains("mpd") == true -> {
                         setMimeType(MimeTypes.APPLICATION_MPD)
+                    }
+                    source.container == com.euthopiar.core.model.StreamContainer.MKV || contentType?.contains("matroska") == true || contentType?.contains("mkv") == true -> {
+                        setMimeType(MimeTypes.VIDEO_MATROSKA)
+                    }
+                    source.container == com.euthopiar.core.model.StreamContainer.MP4 || contentType?.contains("video/mp4") == true -> {
+                        setMimeType(MimeTypes.VIDEO_MP4)
                     }
                 }
             }
@@ -2892,6 +3075,23 @@ class PlayerViewModel(
                 try {
                     var currentSource = source
 
+                    // 0. Proactively resolve any 301/302/307/308 redirect or extraction URL (e.g. PlavioHD / Cloud CDNs)
+                    if (isHttp && !isLoopback) {
+                        try {
+                            val resolvedUrl = com.euthopiar.ui.player.sequential.SequentialStreamManager.preResolveAndPinUrl(
+                                okHttpClient = com.euthopiar.core.network.PlayerPlaybackNetworking.baseClient,
+                                url = currentSource.url,
+                                headers = currentSource.headers
+                            )
+                            if (resolvedUrl.isNotBlank() && resolvedUrl != currentSource.url) {
+                                android.util.Log.i("PlayerViewModel", "Resolved extraction URL redirect: ${currentSource.url} -> $resolvedUrl")
+                                currentSource = currentSource.copy(url = resolvedUrl)
+                            }
+                        } catch (e: Throwable) {
+                            android.util.Log.w("PlayerViewModel", "preResolveAndPinUrl failed: ${e.message}")
+                        }
+                    }
+
                     // 1. Debrid unrestrict for magnets or info hashes
                 if (isTorrent) {
                     _uiState.update { it.copy(isLoading = true, isBuffering = true) }
@@ -3024,7 +3224,7 @@ class PlayerViewModel(
                     }
                 }
 
-                // 2. Active HEAD probe and byte-sniffing for ambiguous HTTP URLs to detect HLS/DASH playlists
+                // 2. Active probe and byte-sniffing for ambiguous HTTP URLs to detect HLS/DASH/MKV/MP4 resources
                 val effectiveUrlLower = currentSource.url.lowercase()
                 val isEffectiveLoopback = effectiveUrlLower.contains("://127.0.0.1") ||
                         effectiveUrlLower.contains("://localhost") ||
@@ -3036,23 +3236,22 @@ class PlayerViewModel(
                     !effectiveUrlLower.contains(".webm")) {
                     val (cleanProbeUrl, rawProbeHeaders) = com.euthopiar.core.network.PlayerPlaybackNetworking.extractUrlAndInlineHeaders(currentSource.url, currentSource.headers)
                     val safeProbeHeaders = com.euthopiar.core.network.PlayerPlaybackNetworking.sanitizeHeaders(rawProbeHeaders)
-                    var shouldPeekBytes = false
                     try {
+                        // Use GET with Range: bytes=0-1024 because media CDNs (e.g. Pengu, Cloudflare R2 presigned URLs, Cinejoy) often reject HEAD with 503/405/403
                         val probeRequest = Request.Builder()
                             .url(cleanProbeUrl)
-                            .head()
+                            .header("Range", "bytes=0-1024")
                             .apply {
-                                safeProbeHeaders.forEach { (k, v) -> addHeader(k, v) }
+                                safeProbeHeaders.forEach { (k, v) ->
+                                    if (!k.equals("Range", ignoreCase = true)) addHeader(k, v)
+                                }
                             }
                             .build()
                         val response = withContext(Dispatchers.IO) {
                             com.euthopiar.core.network.PlayerPlaybackNetworking.probeHttpClient.newCall(probeRequest).execute()
                         }
                         val statusCode = response.code
-                        if (statusCode == 403) {
-                            response.close()
-                            shouldPeekBytes = true
-                        } else if (!userExplicitServerSelection && (statusCode in listOf(404, 410) || statusCode >= 500)) {
+                        if (!userExplicitServerSelection && (statusCode in listOf(404, 410))) {
                             response.close()
                             val selServer = _uiState.value.selectedServer
                             if (selServer != null) failedServerIds.add(selServer.id)
@@ -3060,155 +3259,84 @@ class PlayerViewModel(
                             return@launch
                         }
 
-                        if (!shouldPeekBytes) {
-                            val ct = response.header("Content-Type")?.lowercase() ?: ""
-                            val finalUrl = response.request.url.toString().lowercase()
-                            val isSuccessful = response.isSuccessful
-                            response.close()
+                        val ct = response.header("Content-Type")?.lowercase() ?: ""
+                        val finalUrl = response.request.url.toString()
+                        val finalUrlLower = finalUrl.lowercase()
+                        val isSuccessful = response.isSuccessful || statusCode == 206
 
-                            if (isSuccessful && ct.contains("text/html")) {
-                                try {
-                                    val resolver = com.euthopiar.core.browser.HeadlessWebResolver.getInstance(getApplication())
-                                    val resolveRes = resolver.resolve(
-                                        com.euthopiar.core.browser.BrowserResolveRequest(
-                                            url = currentSource.url,
-                                            headers = currentSource.headers,
-                                            urlSniffRegex = Regex("""\.(?:m3u8|mpd|mp4|mkv)(?:\?|$|#)|(?:master|playlist|index)\.(?:m3u8|txt)|/hls/""", RegexOption.IGNORE_CASE),
-                                            stopOnFirstMediaMatch = true,
-                                            timeoutMs = 12000L
-                                        )
+                        val peekBytes = try {
+                            response.peekBody(1024).bytes()
+                        } catch (_: Throwable) {
+                            ByteArray(0)
+                        }
+                        val peekText = if (peekBytes.isNotEmpty()) String(peekBytes, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n') else ""
+                        response.close()
+
+                        if (isSuccessful && (ct.contains("text/html") || peekText.startsWith("<!DOCTYPE", ignoreCase = true) || peekText.startsWith("<html", ignoreCase = true))) {
+                            try {
+                                val resolver = com.euthopiar.core.browser.HeadlessWebResolver.getInstance(getApplication())
+                                val resolveRes = resolver.resolve(
+                                    com.euthopiar.core.browser.BrowserResolveRequest(
+                                        url = currentSource.url,
+                                        headers = currentSource.headers,
+                                        urlSniffRegex = Regex("""\.(?:m3u8|mpd|mp4|mkv)(?:\?|$|#)|(?:master|playlist|index)\.(?:m3u8|txt)|/hls/""", RegexOption.IGNORE_CASE),
+                                        stopOnFirstMediaMatch = true,
+                                        timeoutMs = 12000L
                                     )
-                                    val sniffed = resolveRes.sniffedMedia.firstOrNull { !it.isSubtitles } ?: resolveRes.sniffedMedia.firstOrNull()
-                                    val sniffedUrl = sniffed?.url ?: resolveRes.sniffedUrls.firstOrNull()
-                                    if (sniffedUrl != null) {
-                                        val isHls = sniffedUrl.contains(".m3u8", ignoreCase = true) ||
-                                                sniffedUrl.contains("/hls/", ignoreCase = true) ||
-                                                sniffed?.mimeType?.contains("mpegurl", ignoreCase = true) == true
-                                        currentSource = currentSource.copy(
-                                            url = sniffedUrl,
-                                            headers = currentSource.headers + (sniffed?.headers ?: emptyMap()),
-                                            isM3u8 = isHls
-                                        )
+                                )
+                                val sniffed = resolveRes.sniffedMedia.firstOrNull { !it.isSubtitles } ?: resolveRes.sniffedMedia.firstOrNull()
+                                val sniffedUrl = sniffed?.url ?: resolveRes.sniffedUrls.firstOrNull()
+                                if (sniffedUrl != null) {
+                                    val isHls = sniffedUrl.contains(".m3u8", ignoreCase = true) ||
+                                            sniffedUrl.contains("/hls/", ignoreCase = true) ||
+                                            sniffed?.mimeType?.contains("mpegurl", ignoreCase = true) == true
+                                    currentSource = currentSource.copy(
+                                        url = sniffedUrl,
+                                        headers = currentSource.headers + (sniffed?.headers ?: emptyMap()),
+                                        isM3u8 = isHls,
+                                        container = if (isHls) com.euthopiar.core.model.StreamContainer.HLS else currentSource.container
+                                    )
+                                }
+                            } catch (_: Throwable) {}
+                        } else if (isSuccessful) {
+                            val isHls = peekText.startsWith("#EXTM3U") || peekText.contains("#EXTM3U") || peekText.contains("#EXT-X-") ||
+                                    ct.contains("mpegurl") || ct.contains("m3u8") || finalUrlLower.contains(".m3u8") || finalUrlLower.contains("/hls/")
+                            val isDash = peekText.contains("<MPD", ignoreCase = true) || ct.contains("dash") || ct.contains("mpd") || finalUrlLower.contains(".mpd")
+                            val isMkv = ct.contains("matroska") || ct.contains("mkv") || finalUrlLower.contains(".mkv") ||
+                                    (peekBytes.size >= 4 && peekBytes[0] == 0x1A.toByte() && peekBytes[1] == 0x45.toByte() && peekBytes[2] == 0xDF.toByte() && peekBytes[3] == 0xA3.toByte())
+                            val isMp4 = ct.contains("video/mp4") || finalUrlLower.contains(".mp4") ||
+                                    (peekBytes.size >= 8 && peekText.contains("ftyp", ignoreCase = true))
+
+                            when {
+                                isHls -> {
+                                    android.util.Log.i("PlayerViewModel", "Resolved ambiguous stream as HLS: $finalUrl")
+                                    currentSource = currentSource.copy(isM3u8 = true, container = com.euthopiar.core.model.StreamContainer.HLS, url = finalUrl)
+                                }
+                                isDash -> {
+                                    android.util.Log.i("PlayerViewModel", "Resolved ambiguous stream as DASH: $finalUrl")
+                                    currentSource = currentSource.copy(container = com.euthopiar.core.model.StreamContainer.DASH, url = finalUrl, headers = currentSource.headers + ("Content-Type" to "application/dash+xml"))
+                                }
+                                isMkv -> {
+                                    android.util.Log.i("PlayerViewModel", "Resolved ambiguous stream as MKV: $finalUrl")
+                                    currentSource = currentSource.copy(container = com.euthopiar.core.model.StreamContainer.MKV, url = finalUrl)
+                                }
+                                isMp4 -> {
+                                    android.util.Log.i("PlayerViewModel", "Resolved ambiguous stream as MP4: $finalUrl")
+                                    currentSource = currentSource.copy(container = com.euthopiar.core.model.StreamContainer.MP4, url = finalUrl)
+                                }
+                                else -> {
+                                    if (finalUrl != currentSource.url) {
+                                        currentSource = currentSource.copy(url = finalUrl)
                                     }
-                                } catch (_: Throwable) {}
+                                }
                             }
-
-                            val confirmedKnownFormat = isSuccessful && (
-                                    ct.contains("video/mp4") || ct.contains("video/x-matroska") ||
-                                    ct.contains("video/webm") || finalUrl.contains(".mp4") ||
-                                    finalUrl.contains(".mkv") || finalUrl.contains(".webm")
-                            )
-
-                            if (isSuccessful && (ct.contains("mpegurl") || ct.contains("m3u8") || finalUrl.contains(".m3u8"))) {
-                                currentSource = currentSource.copy(isM3u8 = true)
-                            } else if (isSuccessful && (ct.contains("dash") || ct.contains("mpd") || finalUrl.contains(".mpd"))) {
-                                currentSource = currentSource.copy(headers = currentSource.headers + ("Content-Type" to "application/dash+xml"))
-                            } else if (!confirmedKnownFormat) {
-                                shouldPeekBytes = true
+                            if (finalUrl != cleanProbeUrl) {
+                                com.euthopiar.ui.player.sequential.SequentialStreamManager.pinResolvedUrl(cleanProbeUrl, finalUrl)
                             }
                         }
                     } catch (e: Throwable) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        shouldPeekBytes = true
-                    }
-
-                    if (shouldPeekBytes && !currentSource.isM3u8) {
-                        try {
-                            val (cleanPeekUrl, rawPeekHeaders) = com.euthopiar.core.network.PlayerPlaybackNetworking.extractUrlAndInlineHeaders(currentSource.url, currentSource.headers)
-                            val safePeekHeaders = com.euthopiar.core.network.PlayerPlaybackNetworking.sanitizeHeaders(rawPeekHeaders)
-                            val peekRequest = Request.Builder()
-                                .url(cleanPeekUrl)
-                                .header("Range", "bytes=0-127")
-                                .apply {
-                                    safePeekHeaders.forEach { (k, v) ->
-                                        if (!k.equals("Range", ignoreCase = true)) {
-                                            addHeader(k, v)
-                                        }
-                                    }
-                                }
-                                .build()
-                            val peekResponse = withContext(Dispatchers.IO) {
-                                com.euthopiar.core.network.PlayerPlaybackNetworking.probeHttpClient.newCall(peekRequest).execute()
-                            }
-                            val peekStatusCode = peekResponse.code
-                            if (!userExplicitServerSelection && (peekStatusCode in listOf(403, 404, 410) || peekStatusCode >= 500)) {
-                                peekResponse.close()
-                                val selServer = _uiState.value.selectedServer
-                                if (selServer != null) failedServerIds.add(selServer.id)
-                                triggerFailover("Source unreachable")
-                                return@launch
-                            }
-                            val peekCt = peekResponse.header("Content-Type")?.lowercase() ?: ""
-                            val peekFinalUrl = peekResponse.request.url.toString().lowercase()
-                            val peekBody = peekResponse.body
-                            if (peekBody != null) {
-                                val peekBytes = ByteArray(128)
-                                val bytesRead = peekBody.byteStream().use { stream ->
-                                    var total = 0
-                                    while (total < 128) {
-                                        val r = stream.read(peekBytes, total, 128 - total)
-                                        if (r == -1) break
-                                        total += r
-                                    }
-                                    total
-                                }
-                                peekResponse.close()
-                                if (bytesRead > 0) {
-                                    val peekText = String(peekBytes, 0, bytesRead, Charsets.UTF_8)
-                                    val trimmed = peekText.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-                                    if (peekCt.contains("text/html") || trimmed.startsWith("<!DOCTYPE", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)) {
-                                        var sniffedMediaUrl: String? = null
-                                        try {
-                                            val resolver = com.euthopiar.core.browser.HeadlessWebResolver.getInstance(getApplication())
-                                            val resolveRes = resolver.resolve(
-                                                com.euthopiar.core.browser.BrowserResolveRequest(
-                                                    url = currentSource.url,
-                                                    headers = currentSource.headers,
-                                                    urlSniffRegex = Regex("""\.(?:m3u8|mpd|mp4|mkv)(?:\?|$|#)|(?:master|playlist|index)\.(?:m3u8|txt)|/hls/""", RegexOption.IGNORE_CASE),
-                                                    stopOnFirstMediaMatch = true,
-                                                    timeoutMs = 12000L
-                                                )
-                                            )
-                                            val sniffed = resolveRes.sniffedMedia.firstOrNull { !it.isSubtitles } ?: resolveRes.sniffedMedia.firstOrNull()
-                                            val sniffedUrl = sniffed?.url ?: resolveRes.sniffedUrls.firstOrNull()
-                                            if (sniffedUrl != null) {
-                                                sniffedMediaUrl = sniffedUrl
-                                                val isHls = sniffedUrl.contains(".m3u8", ignoreCase = true) ||
-                                                        sniffedUrl.contains("/hls/", ignoreCase = true) ||
-                                                        sniffed?.mimeType?.contains("mpegurl", ignoreCase = true) == true
-                                                currentSource = currentSource.copy(
-                                                    url = sniffedUrl,
-                                                    headers = currentSource.headers + (sniffed?.headers ?: emptyMap()),
-                                                    isM3u8 = isHls
-                                                )
-                                            }
-                                        } catch (_: Throwable) {}
-                                        if (sniffedMediaUrl == null) {
-                                            android.util.Log.w("MovieHubStreaming", "Rejecting HTML embed webpage for ExoPlayer: ${currentSource.url}")
-                                            val selServer = _uiState.value.selectedServer
-                                            if (selServer != null) failedServerIds.add(selServer.id)
-                                            triggerFailover("Source is an unresolved web embed")
-                                            return@launch
-                                        }
-                                    } else if (trimmed.startsWith("#EXTM3U") || peekText.contains("#EXTM3U") || peekText.contains("#EXT-X-") ||
-                                        peekCt.contains("mpegurl") || peekCt.contains("m3u8") || peekFinalUrl.contains(".m3u8")) {
-                                        currentSource = currentSource.copy(isM3u8 = true)
-                                    } else if (peekText.contains("<MPD", ignoreCase = true) || peekCt.contains("dash") || peekCt.contains("mpd") || peekFinalUrl.contains(".mpd")) {
-                                        currentSource = currentSource.copy(headers = currentSource.headers + ("Content-Type" to "application/dash+xml"))
-                                    }
-                                }
-                            } else {
-                                peekResponse.close()
-                                if (peekCt.contains("mpegurl") || peekCt.contains("m3u8") || peekFinalUrl.contains(".m3u8")) {
-                                    currentSource = currentSource.copy(isM3u8 = true)
-                                } else if (peekCt.contains("dash") || peekCt.contains("mpd") || peekFinalUrl.contains(".mpd")) {
-                                    currentSource = currentSource.copy(headers = currentSource.headers + ("Content-Type" to "application/dash+xml"))
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            if (e is kotlinx.coroutines.CancellationException) throw e
-                            // Keep source as-is on peek failure
-                        }
+                        android.util.Log.w("PlayerViewModel", "Probe error for ${currentSource.url}: ${e.message}")
                     }
                 }
 
@@ -3383,7 +3511,9 @@ class PlayerViewModel(
                 userError = null,
                 errorMessage = null,
                 isLoading = false,
-                isBuffering = true
+                isBuffering = true,
+                isPlaying = false,
+                playerState = PlaybackMachineState.BUFFERING
             )
         }
         rebuildUnifiedQualityOptions()
@@ -3430,6 +3560,7 @@ class PlayerViewModel(
         }
         player.prepare()
         player.playWhenReady = true
+        startBufferingWatchdog()
         val sId = activeServer?.id ?: source.serverName.ifBlank { "current" }
         com.euthopiar.ui.player.session.PlaybackSessionManager.getInstance().lockActiveSource(sId, source.url)
         try {
@@ -5339,7 +5470,24 @@ class PlayerViewModel(
         if (player.isPlaying) {
             player.pause()
         } else {
-            player.play()
+            if (player.playbackState == Player.STATE_IDLE || player.playerError != null || _uiState.value.playerState == PlaybackMachineState.FAILED) {
+                val currentSrv = _uiState.value.selectedServer
+                if (currentSrv != null) {
+                    android.util.Log.i("PlayerViewModel", "Recovering playback on togglePlayPause for ${currentSrv.serverName}")
+                    playStreamSource(
+                        currentSrv.streamSource,
+                        _uiState.value.availableSubtitles.mapNotNull { opt ->
+                            opt.url?.let { com.euthopiar.core.model.SubtitleTrack(url = it, language = opt.language.orEmpty(), name = opt.label) }
+                        },
+                        seekToPosition = player.currentPosition.takeIf { it > 0 } ?: _uiState.value.currentPositionMs
+                    )
+                } else {
+                    player.prepare()
+                    player.play()
+                }
+            } else {
+                player.play()
+            }
         }
         resetAutoHideTimer()
     }
@@ -6061,6 +6209,19 @@ class PlayerViewModel(
         if (currentServer != null) {
             failedServerIds.add(currentServer.id)
         }
+        if (userExplicitServerSelection) {
+            android.util.Log.w("PlayerViewModel", "Explicit server selection failed: $reason. Showing error without silent substitution.")
+            bufferingStallStartTime = null
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    isLoading = false,
+                    errorMessage = "Selected server failed to stream ($reason). Please choose another server from the servers list.",
+                    userError = com.euthopiar.ui.util.UserError.SourceUnavailable
+                )
+            }
+            return
+        }
         if (failedServerIds.size >= 4) {
             android.util.Log.w("PlayerViewModel", "Circuit breaker: Stopped failover thrashing after 4 attempts.")
             bufferingStallStartTime = null
@@ -6287,16 +6448,40 @@ class PlayerViewModel(
     fun skipIntro() {
         hasPromptedSkipIntro = true
         _uiState.update { it.copy(showSkipIntro = false) }
-        viewModelScope.launch {
-            val aniEnd = currentAniSkipTimestamps?.introEndSeconds
-            if (aniEnd != null && aniEnd > 0) {
-                exoPlayer?.seekTo((aniEnd * 1000).toLong())
-                showToast("Skipped intro (AniSkip)")
-            } else {
-                val introDur = _uiState.value.skipIntroSeconds
-                seekRelative(introDur * 1000L)
-                showToast("Skipped intro (+${introDur}s)")
-            }
+        val player = exoPlayer ?: return
+
+        val duration = (player.duration.takeIf { it > 0 } ?: _uiState.value.durationMs).coerceAtLeast(0L)
+        val currentPos = (player.currentPosition.takeIf { it >= 0 } ?: _uiState.value.currentPositionMs).coerceAtLeast(0L)
+
+        val aniEndSec = currentAniSkipTimestamps?.introEndSeconds
+        val targetPos = if (aniEndSec != null && aniEndSec > 0.0) {
+            (aniEndSec * 1000.0).toLong()
+        } else {
+            val introDurMs = (_uiState.value.skipIntroSeconds.coerceIn(10, 180) * 1000L)
+            currentPos + introDurMs
+        }
+
+        // Validate intro-end timestamp against duration
+        val validatedPos = if (duration > 0L) {
+            targetPos.coerceIn(0L, (duration - 1500L).coerceAtLeast(0L))
+        } else {
+            targetPos.coerceAtLeast(0L)
+        }
+
+        if (validatedPos <= currentPos && duration > 0L) {
+            showToast("Intro already passed")
+            return
+        }
+
+        try {
+            seekTo(validatedPos)
+            player.playWhenReady = true
+            player.play()
+            showToast("Skipped intro")
+        } catch (e: Exception) {
+            android.util.Log.e("PlayerViewModel", "Error skipping intro: ${e.message}", e)
+            showToast("Could not skip intro")
+            _uiState.update { it.copy(isBuffering = false) }
         }
     }
 
@@ -6799,13 +6984,32 @@ class PlayerViewModel(
         //   -> "Best for the user" score (health/seeders, match, preferred resolution, cached debrid)
         //   -> raw matchScore -> Release type (REMUX/DV/HDR) -> Seeders -> Name
         // A wrong-title release can therefore never outrank a verified one just for being 4K.
-        val userScores: Map<String, Double> = tier1Deduped.associate { opt ->
+        // Strict quality restriction: exclude 4K, 2160p, 1440p, 2K (max allowed is 1080p)
+        val eligibleDeduped = tier1Deduped.filterNot { opt ->
+            val res = opt.resolutionLabel.lowercase()
+            val combined = "${opt.serverName} ${opt.label} ${opt.streamSource.url}".lowercase()
+            res.contains("4k") || res.contains("2160") || res.contains("1440") || res.contains("2k") ||
+            Regex("""(?i)\b(?:4k|uhd|2160p?|1440p?|2k)\b""").containsMatchIn(combined)
+        }
+
+        val userScores: Map<String, Double> = eligibleDeduped.associate { opt ->
             val cachedBonus = if (hasDebrid && (opt.isCached || opt.streamSource.isCached)) 150.0 else 0.0
             opt.id to (scoreServerForInitialAutoPlay(opt, hasDebrid, sortPrefHeight) + cachedBonus)
         }
         val prefLang = userPreferredAudioLanguage.ifBlank { "hi" }
-        return tier1Deduped.sortedWith(
+        return eligibleDeduped.sortedWith(
             compareBy<ServerSourceOption> { opt ->
+                // Sort resolution from low to high: 360p -> 480p -> 720p -> 1080p
+                val res = opt.resolutionLabel.lowercase()
+                val text = "${opt.serverName} ${opt.label}".lowercase()
+                when {
+                    res.contains("360") || text.contains("360p") -> 0
+                    res.contains("480") || text.contains("480p") || res.contains("sd") || text.contains("sd") -> 1
+                    res.contains("720") || text.contains("720p") || res.contains("hd") -> 2
+                    res.contains("1080") || text.contains("1080p") || res.contains("fhd") -> 3
+                    else -> 2
+                }
+            }.thenBy { opt ->
                 val m = opt.streamSource.matchScore
                 when {
                     m >= 0.80 -> 0
@@ -6832,17 +7036,6 @@ class PlayerViewModel(
                     if (hasHindi) 0 else 1
                 } else {
                     0
-                }
-            }.thenBy { opt ->
-                val res = opt.resolutionLabel.lowercase()
-                when {
-                    res.contains("4k") || res.contains("2160") -> 0
-                    res.contains("1440") || res.contains("2k") -> 1
-                    res.contains("1080") || res.contains("fhd") -> 2
-                    res.contains("720") || res.contains("hd") -> 3
-                    res.contains("auto") -> 4
-                    res.contains("480") || res.contains("sd") -> 5
-                    else -> 6
                 }
             }.thenBy { opt ->
                 val combined = "${opt.serverName} ${opt.label}".lowercase()

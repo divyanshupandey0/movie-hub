@@ -218,6 +218,22 @@ class HomeViewModel(
     private val _uiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
+    val recentlyAddedMovies: StateFlow<List<MediaItem>> =
+        _uiState.map { state ->
+            if (state is HomeUiState.Success) {
+                state.catalogRows.flatMap { it.items }
+                    .filter { classifyItem(it, "") == HomeFilterTab.MOVIES }
+                    .distinctBy { it.id }
+                    .take(20)
+            } else {
+                emptyList()
+            }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            emptyList()
+        )
+
     private var rawCatalogRows: List<CatalogRow> = emptyList()
     private var rawHeroItems: List<MediaItem> = emptyList()
     private var computedTabs: List<HomeFilterTab> = listOf(HomeFilterTab.ALL)

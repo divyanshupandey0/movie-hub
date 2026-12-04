@@ -35,7 +35,6 @@ class DisguisedHlsDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        currentDataSpec = dataSpec
         headerInspected = false
         prefixBuffer = null
         prefixOffset = 0
@@ -45,11 +44,14 @@ class DisguisedHlsDataSource(
         val uri = dataSpec.uri
         val path = uri.path?.lowercase() ?: ""
         val uriStr = uri.toString().lowercase()
-        val isPlaylist = path.endsWith(".m3u8") || path.endsWith(".m3u") || uriStr.contains("format=m3u8")
+        val isPlaylist = path.endsWith(".m3u8") || path.endsWith(".m3u") || path.contains("m3u8") ||
+                uriStr.contains("format=m3u8") || uriStr.contains("/hls/") || uriStr.contains("/playlist") ||
+                uriStr.contains("playlist.m3u8") || uriStr.contains("master.m3u8")
+
         val currentEncodedQuery = uri.encodedQuery
         if (isPlaylist && !currentEncodedQuery.isNullOrBlank()) {
             val existingShared = factory?.sharedMasterQuery ?: this.masterQuery
-            if (existingShared.isNullOrBlank() || (!isTokenQuery(existingShared) && isTokenQuery(currentEncodedQuery))) {
+            if (existingShared.isNullOrBlank() || (!isTokenQuery(existingShared) && isTokenQuery(currentEncodedQuery)) || isTokenQuery(currentEncodedQuery)) {
                 factory?.sharedMasterQuery = currentEncodedQuery
                 this.masterQuery = currentEncodedQuery
             }
@@ -62,19 +64,37 @@ class DisguisedHlsDataSource(
             }
         }
 
+        val headersToInherit = factory?.sharedMasterHeaders ?: this.masterHeaders
+        val effectiveDataSpec = if (headersToInherit.isNotEmpty()) {
+            val hasMissingHeader = headersToInherit.any { (k, _) ->
+                !dataSpec.httpRequestHeaders.containsKey(k)
+            }
+            if (hasMissingHeader) {
+                val merged = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+                merged.putAll(headersToInherit)
+                merged.putAll(dataSpec.httpRequestHeaders)
+                dataSpec.buildUpon().setHttpRequestHeaders(merged).build()
+            } else {
+                dataSpec
+            }
+        } else {
+            dataSpec
+        }
+        currentDataSpec = effectiveDataSpec
+
         val openResult = try {
-            upstream.open(dataSpec)
+            upstream.open(effectiveDataSpec)
         } catch (e: Throwable) {
             val queryToInherit = factory?.sharedMasterQuery ?: this.masterQuery
-            val headersToInherit = factory?.sharedMasterHeaders ?: this.masterHeaders
+            val inheritedHeaders = factory?.sharedMasterHeaders ?: this.masterHeaders
             if (isHttp403(e) && !queryToInherit.isNullOrBlank()) {
                 try { upstream.close() } catch (_: Throwable) {}
-                val retriedUri = appendQueryParameters(dataSpec.uri, queryToInherit)
-                if (retriedUri != dataSpec.uri) {
+                val retriedUri = appendQueryParameters(effectiveDataSpec.uri, queryToInherit)
+                if (retriedUri != effectiveDataSpec.uri) {
                     val mergedHeaders = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
-                    mergedHeaders.putAll(headersToInherit)
-                    mergedHeaders.putAll(dataSpec.httpRequestHeaders)
-                    val retryDataSpec = dataSpec.buildUpon()
+                    mergedHeaders.putAll(inheritedHeaders)
+                    mergedHeaders.putAll(effectiveDataSpec.httpRequestHeaders)
+                    val retryDataSpec = effectiveDataSpec.buildUpon()
                         .setUri(retriedUri)
                         .setHttpRequestHeaders(mergedHeaders)
                         .build()
@@ -93,7 +113,7 @@ class DisguisedHlsDataSource(
         if (isPlaylist && resolvedUri != null && !resolvedUri.encodedQuery.isNullOrBlank()) {
             val resEncodedQuery = resolvedUri.encodedQuery
             val existingShared = factory?.sharedMasterQuery ?: this.masterQuery
-            if (existingShared.isNullOrBlank() || (!isTokenQuery(existingShared) && isTokenQuery(resEncodedQuery))) {
+            if (existingShared.isNullOrBlank() || (!isTokenQuery(existingShared) && isTokenQuery(resEncodedQuery)) || isTokenQuery(resEncodedQuery)) {
                 factory?.sharedMasterQuery = resEncodedQuery
                 this.masterQuery = resEncodedQuery
             }
@@ -106,7 +126,8 @@ class DisguisedHlsDataSource(
         if (query.isNullOrBlank()) return false
         val tokenKeys = setOf(
             "token", "sig", "signature", "hdnts", "policy",
-            "key-pair-id", "auth", "expires", "h", "wmsauthsign"
+            "key-pair-id", "auth", "expires", "h", "wmsauthsign",
+            "psig", "t", "exp", "hash", "md5", "e", "st", "key", "sign"
         )
         return query.split('&').any { param ->
             val key = param.substringBefore('=', "").trim().lowercase()

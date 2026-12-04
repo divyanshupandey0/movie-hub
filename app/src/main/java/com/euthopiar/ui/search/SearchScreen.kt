@@ -1324,8 +1324,12 @@ fun SearchScreen(
                                                     BestMatchResultRow(
                                                         item = item,
                                                         onPlay = {
-                                                            if (onPlayMedia != null) {
-                                                                onPlayMedia(item)
+                                                            if (item.isPlaybackSupported && !item.provider.equals("HDHub4u", ignoreCase = true)) {
+                                                                if (onPlayMedia != null) {
+                                                                    onPlayMedia(item)
+                                                                } else {
+                                                                    onMediaClick(item)
+                                                                }
                                                             } else {
                                                                 onMediaClick(item)
                                                             }

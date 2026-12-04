@@ -22,9 +22,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +72,14 @@ fun OtaAnnouncementBanner(
             !dismissedIds.contains(announcement.id)
 
     val isVisible = isMaintenanceActive || isAnnouncementActive
+
+    // Automatically dismiss welcome announcement after exactly 5 seconds (Requirement 17)
+    LaunchedEffect(isAnnouncementActive, announcement.id) {
+        if (isAnnouncementActive) {
+            delay(5000L)
+            otaManager.dismissAnnouncement(announcement.id)
+        }
+    }
 
     AnimatedVisibility(
         visible = isVisible,
