@@ -121,18 +121,15 @@ enum class SettingsPage(
     }
 }
 
-fun SettingsPage.isVisibleFor(profile: UserProfile): Boolean {
+fun SettingsPage.isVisibleFor(@Suppress("UNUSED_PARAMETER") profile: UserProfile): Boolean {
     if (!com.euthopiar.data.update.AppUpdateConfig.IS_UPDATE_SYSTEM_ENABLED && this == SettingsPage.Updates) {
         return false
     }
-    if (profile.isKids) {
-        return this != SettingsPage.Integrations &&
-               this != SettingsPage.Plugins &&
-               this != SettingsPage.Nuvio &&
-               this != SettingsPage.FilmSnaps &&
-               this != SettingsPage.HDHub4u
-    }
-    return true
+    return this != SettingsPage.Integrations &&
+           this != SettingsPage.Plugins &&
+           this != SettingsPage.Nuvio &&
+           this != SettingsPage.FilmSnaps &&
+           this != SettingsPage.HDHub4u
 }
 
 data class SettingsSearchEntry(

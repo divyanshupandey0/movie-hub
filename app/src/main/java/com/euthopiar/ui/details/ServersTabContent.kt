@@ -73,20 +73,49 @@ fun ServersTabContent(
     val surfaceColor = if (isAmoled) Color(0xFF0C0C0E) else Color(0xFF141418)
     val cardBorderColor = Color.White.copy(alpha = 0.08f)
 
-    // Deduplicate and rank available streams
+    // Deduplicate and rank available streams:
+    // 1. Hindi audio priority (Verified Hindi -> Hindi Multi -> Original)
+    // 2. Quality priority (1080p -> 720p -> 480p -> 360p; exclude >1080p/HDR/DV from top ranks)
+    // 3. Verified provider reliability & matchScore
     val availableStreams = remember(streamsUiState.groups) {
         val all = streamsUiState.groups.flatMap { it.streams }.deduplicated()
-        // Sort: Verified Torrentio 1080p, other Torrentio 1080p, other 1080p, etc.
-        all.sortedWith(
+        all.filterNot { stream ->
+            val q = "${stream.quality.orEmpty()} ${stream.name.orEmpty()} ${stream.title.orEmpty()}".lowercase()
+            Regex("""(?i)\b(?:4k|uhd|2160p?|1440p?|2k)\b""").containsMatchIn(q)
+        }.sortedWith(
             compareByDescending<StreamItem> { stream ->
-                val isTorr = stream.addonName.contains("Torrentio", ignoreCase = true)
-                val is1080 = stream.quality?.contains("1080", ignoreCase = true) == true
-                if (isTorr && is1080) 100 else if (is1080) 80 else if (isTorr) 60 else 10
+                val text = "${stream.name.orEmpty()} ${stream.title.orEmpty()} ${stream.filename.orEmpty()}".lowercase()
+                val verifiedHindi = stream.verifiedAudioLanguages.any { it.equals("hi", true) || it.contains("hindi", true) || it.equals("hin", true) }
+                val metaHindi = stream.audioLanguages.any { it.equals("hi", true) || it.contains("hindi", true) || it.equals("hin", true) } ||
+                    Regex("""\b(?:hindi|hin)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                val isMulti = stream.audioLanguages.size > 1 || Regex("""\b(?:multi|dual[\s._-]*audio)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                when {
+                    verifiedHindi && !isMulti -> 140
+                    verifiedHindi && isMulti -> 120
+                    metaHindi && !isMulti -> 100
+                    metaHindi && isMulti -> 85
+                    else -> 10
+                }
+            }.thenByDescending { stream ->
+                val text = "${stream.quality.orEmpty()} ${stream.name.orEmpty()} ${stream.title.orEmpty()}".lowercase()
+                if (Regex("""(?i)\b(?:hdr10\+?|hdr|dolby[\s._-]*vision|dovi|dv)\b""").containsMatchIn(text)) 0 else 1
+            }.thenByDescending { stream ->
+                val q = "${stream.quality.orEmpty()} ${stream.name.orEmpty()} ${stream.title.orEmpty()}".lowercase()
+                when {
+                    q.contains("1080") || q.contains("fhd") -> 4
+                    q.contains("720") -> 3
+                    q.contains("480") || Regex("""(?i)\bsd\b""").containsMatchIn(q) -> 2
+                    q.contains("360") -> 1
+                    else -> 3
+                }
+            }.thenByDescending { stream ->
+                when {
+                    stream.addonName.contains("Torrentio", ignoreCase = true) -> 90
+                    stream.addonName.contains("Plavio", ignoreCase = true) -> 80
+                    stream.addonName.contains("MediaFusion", ignoreCase = true) -> 70
+                    else -> 50
+                }
             }.thenByDescending { it.matchScore }
-             .thenByDescending { stream ->
-                 val text = "${stream.name} ${stream.title} ${stream.audioLanguages}".lowercase()
-                 if (text.contains("hindi") || text.contains("hin")) 10 else 0
-             }
         )
     }
 

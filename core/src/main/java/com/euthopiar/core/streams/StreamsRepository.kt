@@ -38,11 +38,21 @@ object StreamsRepository {
     val sessionFailedStreamKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val sessionFailedReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    private fun isAutoPlayQualityEligible(stream: StreamItem): Boolean {
+        val text = listOfNotNull(stream.quality, stream.name, stream.title, stream.filename, stream.description).joinToString(" ").lowercase()
+        val is4kOr2k = Regex("""(?i)\b(?:4k|uhd|2160p?|1440p?|2k)\b""").containsMatchIn(text)
+        val isHdrOrDv = Regex("""(?i)\b(?:hdr10\+?|hdr|dolby[\s._-]*vision|dovi|dv)\b""").containsMatchIn(text)
+        return !is4kOr2k && !isHdrOrDv
+    }
+
     fun recordFailedStream(urlOrId: String, reason: String) {
         val clean = urlOrId.trim()
         if (clean.isBlank()) return
         sessionFailedStreamKeys.add(clean)
         sessionFailedReasons[clean] = reason
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            com.euthopiar.core.backend.cache.SmartSourceCache.getInstance().markUrlFailed(clean)
+        }
         android.util.Log.w("MovieHubStreaming", "Recorded non-working stream [$clean]: $reason")
 
         _uiState.update { current ->
@@ -58,8 +68,8 @@ object StreamsRepository {
                 groups = updatedGroups,
                 autoPlayStream = current.autoPlayStream?.takeIf {
                     val k = it.playableDirectUrl ?: it.url ?: it.effectiveMagnetOrHash ?: it.addonId
-                    !sessionFailedStreamKeys.contains(k)
-                } ?: allRemaining.firstOrNull { it.playableDirectUrl != null }
+                    !sessionFailedStreamKeys.contains(k) && isAutoPlayQualityEligible(it)
+                } ?: allRemaining.firstOrNull { it.playableDirectUrl != null && isAutoPlayQualityEligible(it) }
             )
         }
     }
@@ -244,7 +254,7 @@ object StreamsRepository {
                     requestToken = requestToken,
                     groups = cached.groups,
                     isAnyLoading = false,
-                    autoPlayStream = allCached.firstOrNull { it.playableDirectUrl != null },
+                    autoPlayStream = allCached.firstOrNull { it.playableDirectUrl != null && isAutoPlayQualityEligible(it) },
                     emptyStateReason = null
                 )
                 lastLoadedKey = contentKey
@@ -478,7 +488,11 @@ object StreamsRepository {
                     sessionFailedStreamKeys.contains(sKey) || sessionFailedStreamKeys.contains(s.addonId)
                 }.filterNot { s ->
                     val hasPlayableResource = !s.playableDirectUrl.isNullOrBlank() || !s.url.isNullOrBlank() || !s.effectiveMagnetOrHash.isNullOrBlank()
-                    !hasPlayableResource
+                    if (!hasPlayableResource) return@filterNot true
+                    val raw = (s.playableDirectUrl ?: s.url).orEmpty().lowercase()
+                    val cleanRaw = raw.substringBefore('?')
+                    cleanRaw.endsWith(".html") || cleanRaw.endsWith(".htm") || cleanRaw.endsWith(".php") ||
+                        raw.contains("youtube.com") || raw.contains("youtu.be")
                 }.filterNot { s ->
                     val url = s.playableDirectUrl ?: s.url
                     if (url != null) {
@@ -516,7 +530,9 @@ object StreamsRepository {
 
                     val stillLoading = updatedGroups.any { it.isLoading }
                     val allAvailable = updatedGroups.flatMap { it.streams }
-                    val bestAutoPlay = current.autoPlayStream ?: allAvailable.firstOrNull { it.playableDirectUrl != null }
+                    val bestAutoPlay = current.autoPlayStream ?: allAvailable.firstOrNull {
+                        it.playableDirectUrl != null && isAutoPlayQualityEligible(it)
+                    }
 
                     if (allAvailable.isNotEmpty()) {
                         val cachedData = CachedStreams(System.currentTimeMillis(), updatedGroups)
@@ -639,7 +655,17 @@ object StreamsRepository {
                                     episode = episode,
                                     title = effectiveTitle,
                                     year = effectiveYear,
-                                    originalLanguage = effectiveOriginalLanguage
+                                    originalLanguage = effectiveOriginalLanguage,
+                                    originalTitle = cachedEnriched?.originalTitle,
+                                    alternativeTitles = cachedEnriched?.alternativeTitles ?: emptySet(),
+                                    tvdbId = cachedEnriched?.tvdbId,
+                                    seasonYear = season?.let { cachedEnriched?.seasonYears?.get(it) },
+                                    seasonName = season?.let { cachedEnriched?.seasonNames?.get(it) },
+                                    malId = cachedEnriched?.malId,
+                                    anilistId = cachedEnriched?.anilistId,
+                                    romajiTitle = cachedEnriched?.romajiTitle,
+                                    englishTitle = cachedEnriched?.englishTitle,
+                                    seasonSpecificTitle = season?.let { cachedEnriched?.seasonSpecificTitles?.get(it)?.firstOrNull() }
                                 )
                             } ?: emptyList()
 

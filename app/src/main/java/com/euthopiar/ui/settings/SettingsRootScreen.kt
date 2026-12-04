@@ -51,16 +51,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -124,7 +120,7 @@ fun SettingsRootScreen(
     LaunchedEffect(Unit) {
         if (!hasAnimatedEnter && !reduceMotion) {
             headerTriggered = true
-            delay(240L + (7 * 40L) + 240L)
+            delay(240L + (5 * 40L) + 240L)
             hasAnimatedEnter = true
         }
     }
@@ -251,7 +247,7 @@ fun SettingsRootScreen(
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = "Try searching for playback, card scale, or plugins",
+                                text = "Try searching for playback, card scale, or updates",
                                 style = TextStyle(
                                     fontFamily = AppFontFamily,
                                     fontWeight = FontWeight.Normal,
@@ -437,109 +433,13 @@ fun SettingsRootScreen(
                     Spacer(modifier = Modifier.height(26.dp))
                 }
 
-                // Group 2: ECOSYSTEM AND PLUGINS (Hidden for Kids)
-                if (SettingsPage.Plugins.isVisibleFor(activeProfile)) {
-                    item(key = "group_ecosystem_header") {
-                        SettingsSectionHeader(title = SettingsCategory.Ecosystem.title)
-                    }
-
-                    item(key = "row_integrations") {
-                        StaggeredEnterRow(index = 3, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
-                            SettingsHairlineRow(
-                                title = SettingsPage.Integrations.title,
-                                subtitle = SettingsPage.Integrations.subtitle,
-                                icon = SettingsPage.Integrations.icon,
-                                onClick = { onNavigateToPage(SettingsPage.Integrations.route) }
-                            )
-                        }
-                        SettingsRowHairline()
-                    }
-
-                    item(key = "row_plugins") {
-                        StaggeredEnterRow(index = 4, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
-                            val rowDensity = LocalDensity.current
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .onGloballyPositioned { coordinates ->
-                                        if (coordinates.isAttached) {
-                                            val bounds = coordinates.boundsInRoot()
-                                            val radiusPx = with(rowDensity) { 16.dp.toPx() }
-                                            com.euthopiar.ui.walkthrough.WalkthroughCoordinator.instance.reportTarget(
-                                                step = com.euthopiar.ui.walkthrough.WalkthroughStep.STEP_2_PLUGINS_TILE,
-                                                bounds = bounds,
-                                                cornerRadiusPx = radiusPx,
-                                                isInteractive = false
-                                            )
-                                        }
-                                    }
-                            ) {
-                                SettingsHairlineRow(
-                                    title = SettingsPage.Plugins.title,
-                                    subtitle = SettingsPage.Plugins.subtitle,
-                                    icon = SettingsPage.Plugins.icon,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
-                                    onClick = {
-                                        if (com.euthopiar.ui.walkthrough.WalkthroughCoordinator.instance.isActive) {
-                                            com.euthopiar.ui.walkthrough.WalkthroughCoordinator.instance.onTargetTapped(
-                                                com.euthopiar.ui.walkthrough.WalkthroughStep.STEP_2_PLUGINS_TILE
-                                            )
-                                        } else {
-                                            onNavigateToPage(SettingsPage.Plugins.route)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    item(key = "row_nuvio") {
-                        StaggeredEnterRow(index = 5, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
-                            SettingsHairlineRow(
-                                title = SettingsPage.Nuvio.title,
-                                subtitle = SettingsPage.Nuvio.subtitle,
-                                icon = SettingsPage.Nuvio.icon,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
-                                onClick = { onNavigateToPage(SettingsPage.Nuvio.route) }
-                            )
-                        }
-                    }
-
-                    item(key = "row_filmsnaps") {
-                        StaggeredEnterRow(index = 6, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
-                            SettingsHairlineRow(
-                                title = SettingsPage.FilmSnaps.title,
-                                subtitle = SettingsPage.FilmSnaps.subtitle,
-                                icon = SettingsPage.FilmSnaps.icon,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
-                                onClick = { onNavigateToPage(SettingsPage.FilmSnaps.route) }
-                            )
-                        }
-                    }
-
-                    item(key = "row_hdhub4u") {
-                        StaggeredEnterRow(index = 7, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
-                            SettingsHairlineRow(
-                                title = SettingsPage.HDHub4u.title,
-                                subtitle = SettingsPage.HDHub4u.subtitle,
-                                icon = SettingsPage.HDHub4u.icon,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
-                                onClick = { onNavigateToPage(SettingsPage.HDHub4u.route) }
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(26.dp))
-                    }
-                }
-
-                // Group 3: ADVANCED
+                // Group 2: ADVANCED
                 item(key = "group_advanced_header") {
                     SettingsSectionHeader(title = SettingsCategory.Advanced.title)
                 }
 
                 item(key = "row_storage") {
-                    StaggeredEnterRow(index = 5, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                    StaggeredEnterRow(index = 3, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
                         SettingsHairlineRow(
                             title = SettingsPage.Storage.title,
                             subtitle = SettingsPage.Storage.subtitle,
@@ -550,13 +450,13 @@ fun SettingsRootScreen(
                     Spacer(modifier = Modifier.height(26.dp))
                 }
 
-                // Group 4: ABOUT
+                // Group 3: ABOUT
                 item(key = "group_about_header") {
                     SettingsSectionHeader(title = SettingsCategory.About.title)
                 }
 
                 item(key = "row_updates") {
-                    StaggeredEnterRow(index = 6, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                    StaggeredEnterRow(index = 4, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
                         SettingsHairlineRow(
                             title = SettingsPage.Updates.title,
                             subtitle = SettingsPage.Updates.subtitle,
@@ -568,7 +468,7 @@ fun SettingsRootScreen(
                 }
 
                 item(key = "row_about") {
-                    StaggeredEnterRow(index = 7, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                    StaggeredEnterRow(index = 5, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
                         SettingsHairlineRow(
                             title = SettingsPage.About.title,
                             subtitle = SettingsPage.About.subtitle,

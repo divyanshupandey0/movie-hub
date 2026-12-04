@@ -10,7 +10,11 @@ import com.euthopiar.core.provider.ProviderStatus
 import com.euthopiar.core.provider.StreamingProvider
 import com.euthopiar.core.streams.StreamItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
@@ -120,11 +124,11 @@ class HdHubProviderAdapter : BaseAuditedProviderAdapter(
     override suspend fun checkHealth(): ProviderHealth = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val duration = System.currentTimeMillis() - start
-        stats.recordFailure(duration, "No official API endpoint; protected by anti-bot challenge")
+        stats.recordFailure(duration, "No official playback API; direct playback blocked by anti-bot challenge")
         ProviderHealth(
-            status = ProviderStatus.OFFLINE,
+            status = ProviderStatus.PROVIDER_BLOCKED,
             latencyMs = duration,
-            errorMessage = "Unsupported: HDHub lacks an authorized public API and relies on scraping Cloudflare-protected mirrors."
+            errorMessage = "Unsupported for direct playback: HDHub lacks an authorized streaming API and relies on Cloudflare-protected mirrors."
         )
     }
 
@@ -168,7 +172,7 @@ class NetMirrorProviderAdapter : BaseAuditedProviderAdapter(
         val duration = System.currentTimeMillis() - start
         stats.recordFailure(duration, "Unauthorized private proxy requires proprietary app tokens")
         ProviderHealth(
-            status = ProviderStatus.OFFLINE,
+            status = ProviderStatus.AUTHORIZATION_REQUIRED,
             latencyMs = duration,
             errorMessage = "Unsupported: NetMirror has no public authorized API and enforces proprietary client authentication."
         )
@@ -252,6 +256,186 @@ class CastleTvProviderAdapter : BaseAuditedProviderAdapter(
 }
 
 /**
+ * MSBOX Provider Adapter.
+ *
+ * Audit Findings:
+ * - Official API: None verified in inspected repositories or official docs.
+ * - Authorization & Credentials: Requires official API access/credentials; endpoints are NOT fabricated.
+ * - Status: Authorization Required / Disabled.
+ */
+class MsBoxProviderAdapter : BaseAuditedProviderAdapter(
+    ProviderAdapterConfig(
+        providerId = "msbox",
+        displayName = "MSBOX",
+        timeoutSeconds = 8L,
+        isEnabledByDefault = false,
+        requiresAuthentication = true,
+        supportsHindiAudio = true,
+        authorizationStatus = "Authorization Required / No Official Public API"
+    )
+) {
+    override val description: String = "MSBOX (Disabled: Requires authorized API endpoint and credentials)"
+    override val supportedTypes: Set<MediaType> = setOf(MediaType.MOVIE, MediaType.TV_SERIES)
+    override val capabilities: ProviderCapabilities = ProviderCapabilities(
+        supportsSearch = false,
+        supportsDetails = false,
+        supportsCatalog = false,
+        supportsDirectPlayback = false,
+        supportsSubtitles = false
+    )
+
+    override suspend fun checkHealth(): ProviderHealth = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val duration = System.currentTimeMillis() - start
+        stats.recordFailure(duration, "Authorization required: no public API or credentials configured")
+        ProviderHealth(
+            status = ProviderStatus.AUTHORIZATION_REQUIRED,
+            latencyMs = duration,
+            errorMessage = "MSBOX requires authorized API credentials before streams can be queried."
+        )
+    }
+
+    override suspend fun search(query: String) = emptyList<com.euthopiar.core.model.MediaItem>()
+    override suspend fun getDetails(mediaId: String) = null
+    override suspend fun getStreamItems(mediaId: String, season: Int?, episode: Int?, title: String?, year: Int?) = emptyList<StreamItem>()
+}
+
+/**
+ * Elite Provider Adapter.
+ *
+ * Audit Findings:
+ * - Official API: None verified in inspected repositories or official docs.
+ * - Authorization & Credentials: Requires official API access/credentials; endpoints are NOT fabricated.
+ * - Status: Authorization Required / Disabled.
+ */
+class EliteProviderAdapter : BaseAuditedProviderAdapter(
+    ProviderAdapterConfig(
+        providerId = "elite",
+        displayName = "Elite",
+        timeoutSeconds = 8L,
+        isEnabledByDefault = false,
+        requiresAuthentication = true,
+        supportsHindiAudio = false,
+        authorizationStatus = "Authorization Required / No Official Public API"
+    )
+) {
+    override val description: String = "Elite (Disabled: Requires authorized API endpoint and credentials)"
+    override val supportedTypes: Set<MediaType> = setOf(MediaType.MOVIE, MediaType.TV_SERIES)
+    override val capabilities: ProviderCapabilities = ProviderCapabilities(
+        supportsSearch = false,
+        supportsDetails = false,
+        supportsCatalog = false,
+        supportsDirectPlayback = false,
+        supportsSubtitles = false
+    )
+
+    override suspend fun checkHealth(): ProviderHealth = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val duration = System.currentTimeMillis() - start
+        stats.recordFailure(duration, "Authorization required: no public API or credentials configured")
+        ProviderHealth(
+            status = ProviderStatus.AUTHORIZATION_REQUIRED,
+            latencyMs = duration,
+            errorMessage = "Elite requires authorized API credentials before streams can be queried."
+        )
+    }
+
+    override suspend fun search(query: String) = emptyList<com.euthopiar.core.model.MediaItem>()
+    override suspend fun getDetails(mediaId: String) = null
+    override suspend fun getStreamItems(mediaId: String, season: Int?, episode: Int?, title: String?, year: Int?) = emptyList<StreamItem>()
+}
+
+/**
+ * FOGS Provider Adapter.
+ *
+ * Audit Findings:
+ * - Official API: None verified in inspected repositories or official docs.
+ * - Authorization & Credentials: Requires official API access/credentials; endpoints are NOT fabricated.
+ * - Status: Authorization Required / Disabled.
+ */
+class FogsProviderAdapter : BaseAuditedProviderAdapter(
+    ProviderAdapterConfig(
+        providerId = "fogs",
+        displayName = "FOGS",
+        timeoutSeconds = 8L,
+        isEnabledByDefault = false,
+        requiresAuthentication = true,
+        supportsHindiAudio = false,
+        authorizationStatus = "Authorization Required / No Official Public API"
+    )
+) {
+    override val description: String = "FOGS (Disabled: Requires authorized API endpoint and credentials)"
+    override val supportedTypes: Set<MediaType> = setOf(MediaType.MOVIE, MediaType.TV_SERIES)
+    override val capabilities: ProviderCapabilities = ProviderCapabilities(
+        supportsSearch = false,
+        supportsDetails = false,
+        supportsCatalog = false,
+        supportsDirectPlayback = false,
+        supportsSubtitles = false
+    )
+
+    override suspend fun checkHealth(): ProviderHealth = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val duration = System.currentTimeMillis() - start
+        stats.recordFailure(duration, "Authorization required: no public API or credentials configured")
+        ProviderHealth(
+            status = ProviderStatus.AUTHORIZATION_REQUIRED,
+            latencyMs = duration,
+            errorMessage = "FOGS requires authorized API credentials before streams can be queried."
+        )
+    }
+
+    override suspend fun search(query: String) = emptyList<com.euthopiar.core.model.MediaItem>()
+    override suspend fun getDetails(mediaId: String) = null
+    override suspend fun getStreamItems(mediaId: String, season: Int?, episode: Int?, title: String?, year: Int?) = emptyList<StreamItem>()
+}
+
+/**
+ * 4K / 4KHDHub Provider Adapter.
+ *
+ * Audit Findings:
+ * - Official API: None available. Community JS scrapers target rotating mirror domains (4khdhub.click / .dad / .one).
+ * - Authorization & Licensing: Unlicensed scraping mirrors protected by anti-bot redirects.
+ * - Status: Blocked / Disabled.
+ */
+class FourKHdHubProviderAdapter : BaseAuditedProviderAdapter(
+    ProviderAdapterConfig(
+        providerId = "4khdhub",
+        displayName = "4K / 4KHDHub",
+        timeoutSeconds = 8L,
+        isEnabledByDefault = false,
+        requiresAuthentication = false,
+        supportsHindiAudio = true,
+        authorizationStatus = "Blocked / Unlicensed Mirror Scraping"
+    )
+) {
+    override val description: String = "4K / 4KHDHub (Blocked: No official authorized streaming API)"
+    override val supportedTypes: Set<MediaType> = setOf(MediaType.MOVIE, MediaType.TV_SERIES)
+    override val capabilities: ProviderCapabilities = ProviderCapabilities(
+        supportsSearch = false,
+        supportsDetails = false,
+        supportsCatalog = false,
+        supportsDirectPlayback = false,
+        supportsSubtitles = false
+    )
+
+    override suspend fun checkHealth(): ProviderHealth = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val duration = System.currentTimeMillis() - start
+        stats.recordFailure(duration, "Blocked: relies on unlicensed mirror scraping without official API")
+        ProviderHealth(
+            status = ProviderStatus.PROVIDER_BLOCKED,
+            latencyMs = duration,
+            errorMessage = "4K / 4KHDHub does not provide an authorized public playback API."
+        )
+    }
+
+    override suspend fun search(query: String) = emptyList<com.euthopiar.core.model.MediaItem>()
+    override suspend fun getDetails(mediaId: String) = null
+    override suspend fun getStreamItems(mediaId: String, season: Int?, episode: Int?, title: String?, year: Int?) = emptyList<StreamItem>()
+}
+
+/**
  * Centralized Provider Adapter Registry.
  * Coordinates independent configs, health monitoring, and performance stats.
  */
@@ -260,6 +444,10 @@ object ProviderAdapterRegistry {
 
     init {
         registerAdapter(HdHubProviderAdapter())
+        registerAdapter(FourKHdHubProviderAdapter())
+        registerAdapter(MsBoxProviderAdapter())
+        registerAdapter(EliteProviderAdapter())
+        registerAdapter(FogsProviderAdapter())
         registerAdapter(NetMirrorProviderAdapter())
         registerAdapter(CastleTvProviderAdapter())
     }
@@ -273,12 +461,19 @@ object ProviderAdapterRegistry {
     fun getAllAdapters(): List<BaseAuditedProviderAdapter> = adapters.values.toList()
 
     suspend fun checkAllHealth(): Map<String, ProviderHealth> = withContext(Dispatchers.IO) {
-        adapters.mapValues { (_, adapter) ->
-            try {
-                adapter.checkHealth()
-            } catch (e: Exception) {
-                ProviderHealth(ProviderStatus.OFFLINE, errorMessage = e.message)
-            }
+        coroutineScope {
+            adapters.entries.map { (id, adapter) ->
+                async {
+                    val health = try {
+                        withTimeoutOrNull(adapter.config.timeoutSeconds * 1000L) {
+                            adapter.checkHealth()
+                        } ?: ProviderHealth(ProviderStatus.PROVIDER_ERROR, errorMessage = "Health probe timed out")
+                    } catch (e: Exception) {
+                        ProviderHealth(ProviderStatus.PROVIDER_ERROR, errorMessage = e.message)
+                    }
+                    id to health
+                }
+            }.awaitAll().toMap()
         }
     }
 }

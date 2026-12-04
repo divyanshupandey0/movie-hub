@@ -480,8 +480,8 @@ class PlayerViewModel(
         return active
     }
 
-    /** User's preferred quality height, used to rank sources by "best for the user". */
-    @Volatile private var sortPrefHeight: Int = 2160
+    /** User's preferred quality height, capped at 1080p maximum for automatic selection. */
+    @Volatile private var sortPrefHeight: Int = 1080
 
     init {
         initExoPlayer()
@@ -1727,8 +1727,27 @@ class PlayerViewModel(
         }
         if (currentServer != null) {
             failedServerIds.add(currentServer.id)
+            val failedUrl = currentServer.streamSource.url
+            val failReason = error.errorCodeName
+            com.euthopiar.core.streams.StreamsRepository.recordFailedStream(failedUrl, failReason)
         }
-        val prefHeight = sortPrefHeight
+        if (failedServerIds.size >= 5) {
+            android.util.Log.w("PlayerViewModel", "Circuit breaker: Stopped automatic failover after ${failedServerIds.size} failed sources.")
+            cancelBufferingWatchdog()
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    playerState = PlaybackMachineState.FAILED,
+                    userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
+                    errorMessage = "All attempted sources failed to play. Please select another source.",
+                    activeSidePanel = PlayerSidePanelType.SOURCES
+                )
+            }
+            return
+        }
+        val prefHeight = minOf(sortPrefHeight, 1080)
         val hasDebrid = isUserDebridActive()
         val otherServers = _uiState.value.availableServers
             .filter { server ->
@@ -1772,8 +1791,9 @@ class PlayerViewModel(
                     it.copy(
                         isLoading = false,
                         isBuffering = false,
+                        playerState = PlaybackMachineState.FAILED,
                         userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
-                        errorMessage = null,
+                        errorMessage = "All compatible sources failed to play. Please choose another source.",
                         activeSidePanel = PlayerSidePanelType.SOURCES
                     )
                 }
@@ -4615,11 +4635,21 @@ class PlayerViewModel(
             score -= 200.0 // UNKNOWN: never prioritized over verified Hindi or original
         }
 
-        // 5. Resolution & Codec Compatibility Tier (Disable automatic 4K selection unless preferred)
+        // 5. Resolution & Codec Compatibility Tier (Maximum automatic quality: 1080p; exclude 4K/HDR/Dolby Vision)
         val height = parseResolutionHeight(option.resolutionLabel.ifBlank { src.quality })
+        val hdrMeta = option.hdrType.orEmpty().lowercase()
+        val hasHdrOrDolbyVision = combinedLangText.contains("4k") ||
+                combinedLangText.contains("2160p") ||
+                combinedLangText.contains("uhd") ||
+                combinedLangText.contains("hdr") ||
+                combinedLangText.contains("dovi") ||
+                combinedLangText.contains("dolby vision") ||
+                hdrMeta.contains("hdr") ||
+                hdrMeta.contains("dolby") ||
+                hdrMeta.contains("dv")
         if (preferredQualityHeight < 2160) {
-            if (height >= 2160 || combinedLangText.contains("4k") || combinedLangText.contains("2160p") || combinedLangText.contains("uhd") || combinedLangText.contains("hdr") || combinedLangText.contains("dovi")) {
-                score -= 1000.0 // Strictly prioritize 1080p/720p over 4K/HDR for default mobile playback
+            if (height >= 2160 || hasHdrOrDolbyVision) {
+                score -= 1000.0 // Strictly prioritize 1080p/720p over 4K/HDR/Dolby Vision for automatic playback
             }
             // Automatic resolution priority: 1080p > 720p > 480p > 360p
             when (height) {
@@ -4685,17 +4715,22 @@ class PlayerViewModel(
             if (seeders < 10) return false
         }
 
-        // Resolution: Preferred quality is 1080p by default
+        // Resolution: Maximum automatic quality is 1080p; do not auto-select 4K, HDR, or Dolby Vision
         val h = parseResolutionHeight(option.resolutionLabel.ifBlank { src.quality })
+        if (h > 1080) return false
+        val effectivePrefHeight = minOf(prefHeight, 1080)
         val matchesQuality = when {
             h <= 0 -> false
-            prefHeight >= 2160 -> h == 1080 || h == 2160
-            else -> h == prefHeight || (prefHeight == 1080 && h == 720)
+            else -> h == effectivePrefHeight || (effectivePrefHeight == 1080 && h == 720)
         }
         if (!matchesQuality) return false
 
-        // Audio language policy: Hindi-first priority
-        val combinedText = "${option.serverName} ${option.label} ${option.audioBadge.orEmpty()} ${src.url}".lowercase()
+        // Audio language policy: Hindi-first priority (and exclude 4K/HDR/Dolby Vision from automatic selection)
+        val combinedText = "${option.serverName} ${option.label} ${option.audioBadge.orEmpty()} ${option.hdrType.orEmpty()} ${src.url}".lowercase()
+        if (combinedText.contains("4k") || combinedText.contains("2160p") || combinedText.contains("uhd") ||
+            combinedText.contains("hdr") || combinedText.contains("dovi") || combinedText.contains("dolby vision")) {
+            return false
+        }
         val prefLang = userPreferredAudioLanguage.ifBlank { "hi" }
         if (prefLang.equals("hi", true) || prefLang.contains("hin", true)) {
             val hasVerifiedHindi = src.audioTracks.any { it.isoCode.equals("hi", true) || it.languageName.contains("hindi", true) }
@@ -4730,8 +4765,9 @@ class PlayerViewModel(
             else -> h == prefHeight || (prefHeight == 1080 && h == 720)
         }
         if (!matchesPreferred) return false
-        val combinedText = "${option.serverName} ${option.label} ${option.audioBadge.orEmpty()} ${src.url}".lowercase()
-        if (combinedText.contains("4k") || combinedText.contains("2160p") || combinedText.contains("uhd")) return false
+        val combinedText = "${option.serverName} ${option.label} ${option.audioBadge.orEmpty()} ${option.hdrType.orEmpty()} ${src.url}".lowercase()
+        if (combinedText.contains("4k") || combinedText.contains("2160p") || combinedText.contains("uhd") ||
+            combinedText.contains("hdr") || combinedText.contains("dovi") || combinedText.contains("dolby vision")) return false
         if (combinedText.contains("remux")) {
             val sizeGb = parseSizeToGb(option.label) ?: parseSizeToGb(option.serverName) ?: 0.0
             if (sizeGb > 10.0 || sizeGb == 0.0) return false
@@ -6288,8 +6324,9 @@ class PlayerViewModel(
                     it.copy(
                         isLoading = false,
                         isBuffering = false,
+                        playerState = PlaybackMachineState.FAILED,
                         userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
-                        errorMessage = null,
+                        errorMessage = "All compatible sources failed to play. Please choose another source.",
                         activeSidePanel = PlayerSidePanelType.SOURCES
                     )
                 }
@@ -6999,24 +7036,6 @@ class PlayerViewModel(
         val prefLang = userPreferredAudioLanguage.ifBlank { "hi" }
         return eligibleDeduped.sortedWith(
             compareBy<ServerSourceOption> { opt ->
-                // Sort resolution from low to high: 360p -> 480p -> 720p -> 1080p
-                val res = opt.resolutionLabel.lowercase()
-                val text = "${opt.serverName} ${opt.label}".lowercase()
-                when {
-                    res.contains("360") || text.contains("360p") -> 0
-                    res.contains("480") || text.contains("480p") || res.contains("sd") || text.contains("sd") -> 1
-                    res.contains("720") || text.contains("720p") || res.contains("hd") -> 2
-                    res.contains("1080") || text.contains("1080p") || res.contains("fhd") -> 3
-                    else -> 2
-                }
-            }.thenBy { opt ->
-                val m = opt.streamSource.matchScore
-                when {
-                    m >= 0.80 -> 0
-                    m >= 0.65 -> 1
-                    else -> 2
-                }
-            }.thenBy { opt ->
                 val isTorrent = opt.isTorrent || opt.streamSource.infoHash != null || opt.streamSource.url.startsWith("magnet:")
                 val seedCount = opt.seeders ?: opt.streamSource.seeders ?: 0
                 val isZeroSeed = isTorrent && !hasDebrid && seedCount == 0
@@ -7028,24 +7047,42 @@ class PlayerViewModel(
                     else -> 0
                 }
             }.thenBy { opt ->
+                val m = opt.streamSource.matchScore
+                when {
+                    m >= 0.80 -> 0
+                    m >= 0.65 -> 1
+                    else -> 2
+                }
+            }.thenBy { opt ->
                 if (prefLang.equals("hi", true) || prefLang.contains("hin", true)) {
                     val combinedLangText = "${opt.serverName} ${opt.label} ${opt.audioBadge.orEmpty()} ${opt.streamSource.url}".lowercase()
-                    val hasHindi = opt.streamSource.audioTracks.any { it.isoCode.equals("hi", true) || it.languageName.contains("hindi", true) } ||
-                            combinedLangText.contains("hindi") || combinedLangText.contains("hin") ||
+                    val hasVerifiedHindi = opt.streamSource.audioTracks.any { it.isoCode.equals("hi", true) || it.languageName.contains("hindi", true) }
+                    val hasMetaHindi = Regex("""\b(?:hindi|hin)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combinedLangText) ||
                             (opt.audioBadge?.contains("HIN", true) == true)
-                    if (hasHindi) 0 else 1
+                    val isMulti = opt.streamSource.audioTracks.size > 1 || combinedLangText.contains("multi") || combinedLangText.contains("dual")
+                    when {
+                        hasVerifiedHindi && !isMulti -> 0
+                        hasVerifiedHindi && isMulti -> 1
+                        hasMetaHindi && !isMulti -> 2
+                        hasMetaHindi && isMulti -> 3
+                        else -> 4
+                    }
                 } else {
                     0
                 }
             }.thenBy { opt ->
-                val combined = "${opt.serverName} ${opt.label}".lowercase()
+                val combined = "${opt.serverName} ${opt.label} ${opt.hdrType.orEmpty()}".lowercase()
+                if (Regex("""(?i)\b(?:hdr10\+?|hdr|dolby[\s._-]*vision|dovi|dv)\b""").containsMatchIn(combined)) 1 else 0
+            }.thenByDescending { opt ->
+                // Priority: 1080p -> 720p -> 480p -> 360p (maximum automatic quality 1080p)
+                val res = opt.resolutionLabel.lowercase()
+                val text = "${opt.serverName} ${opt.label}".lowercase()
                 when {
-                    combined.contains("remux") -> 0
-                    combined.contains("dovi") || combined.contains("dolby vision") || combined.contains("dv") -> 1
-                    combined.contains("hdr") -> 2
-                    combined.contains("web-dl") || combined.contains("webrip") -> 3
-                    combined.contains("bluray") || combined.contains("bdrip") -> 4
-                    else -> 5
+                    res.contains("1080") || text.contains("1080p") || res.contains("fhd") -> 4
+                    res.contains("720") || text.contains("720p") || res.contains("hd") -> 3
+                    res.contains("480") || text.contains("480p") || Regex("""(?i)\bsd\b""").containsMatchIn("$res $text") -> 2
+                    res.contains("360") || text.contains("360p") -> 1
+                    else -> 3
                 }
             }.thenByDescending { opt ->
                 userScores[opt.id] ?: 0.0

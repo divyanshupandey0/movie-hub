@@ -1256,33 +1256,33 @@ private fun SourceSkeletonCard(index: Int, isAddon: Boolean) {
 }
 
 /**
- * Strict quality restriction: Maximum resolution is 1080p.
- * 360p, 480p, 720p, 1080p are allowed.
- * 1440p / 2K, 2160p / 4K are strictly excluded.
+ * Strict automatic quality guard:
+ * Excludes resolutions exceeding 1080p (1440p/2K, 2160p/4K) and HDR/Dolby Vision from automatic preference.
  */
 private fun isExceeding1080p(stream: StreamItem): Boolean {
     val q = stream.quality.orEmpty().lowercase()
     val text = "${stream.name.orEmpty()} ${stream.title.orEmpty()} ${stream.filename.orEmpty()} ${stream.description.orEmpty()}".lowercase()
-    val stripped = text.replace(Regex("""(?i)\b(?:ds4k|4k\s*remaster(?:ed)?|hdr10\+?|hdr|hdrip|hdts|hdtv)\b"""), " ")
+    val stripped = text.replace(Regex("""(?i)\b(?:ds4k|4k\s*remaster(?:ed)?|hdrip|hdts|hdtv)\b"""), " ")
     return q.contains("4k") || q.contains("2160") || q.contains("1440") || q.contains("2k") ||
            Regex("""(?i)\b(?:4k|uhd|2160p?|1440p?|2k)\b""").containsMatchIn(stripped)
 }
 
+private fun isHdrOrDolbyVision(stream: StreamItem): Boolean {
+    val text = "${stream.quality.orEmpty()} ${stream.name.orEmpty()} ${stream.title.orEmpty()} ${stream.filename.orEmpty()} ${stream.description.orEmpty()}".lowercase()
+    return Regex("""(?i)\b(?:hdr10\+?|hdr|dolby[\s._-]*vision|dovi|dv)\b""").containsMatchIn(text)
+}
+
 /**
- * Ascending resolution rank:
- * 1 = 360p
- * 2 = 480p / SD
- * 3 = 720p HD
- * 4 = 1080p FHD
+ * Resolution rank for priority ordering (1080P -> 720P -> 480P -> 360P).
  */
 private fun getResolutionRank(stream: StreamItem): Int {
     val q = stream.quality.orEmpty().lowercase()
     val text = "${stream.name.orEmpty()} ${stream.title.orEmpty()} ${stream.filename.orEmpty()} ${stream.description.orEmpty()}".lowercase()
     return when {
-        q.contains("360") || text.contains("360p") -> 1
-        q.contains("480") || text.contains("480p") || q.contains("sd") || text.contains("sd") -> 2
-        q.contains("720") || text.contains("720p") -> 3
         q.contains("1080") || text.contains("1080p") || q.contains("fhd") || text.contains("fhd") -> 4
+        q.contains("720") || text.contains("720p") -> 3
+        q.contains("480") || text.contains("480p") || Regex("""(?i)\bsd\b""").containsMatchIn("$q $text") -> 2
+        q.contains("360") || text.contains("360p") -> 1
         else -> 3
     }
 }
@@ -1319,24 +1319,30 @@ private fun evaluateSourceStatus(stream: StreamItem): SourcePlayabilityStatus {
 
 /**
  * Sort helper:
- * 1. Strictly excludes resolutions exceeding 1080p (4K, 2160p, 1440p)
- * 2. Ascending resolution order: 360p -> 480p -> 720p -> 1080p
- * 3. Verified Hindi audio priority within same resolution
+ * 1. Strictly excludes resolutions exceeding 1080p (4K, 2160p, 1440p) and deprioritizes HDR / Dolby Vision
+ * 2. Hindi-first audio priority: Verified Hindi -> Hindi Multi-Audio -> Original/Other
+ * 3. Quality priority: 1080p -> 720p -> 480p -> 360p
  * 4. Playability status and provider reliability
  */
-private fun sortStreamsPrioritizingHindiAndQuality(streams: List<StreamItem>): List<StreamItem> {
+internal fun sortStreamsPrioritizingHindiAndQuality(streams: List<StreamItem>): List<StreamItem> {
     val eligible = streams.filterNot { isExceeding1080p(it) }
     return eligible.sortedWith(
-        compareBy<StreamItem> { stream ->
-            getResolutionRank(stream)
-        }.thenByDescending { stream ->
+        compareByDescending<StreamItem> { stream ->
             val langs = extractAudioLanguages(stream)
+            val hasVerifiedHindi = stream.verifiedAudioLanguages.any { it.equals("Hindi", ignoreCase = true) || it.equals("hi", ignoreCase = true) || it.equals("hin", ignoreCase = true) }
+            val hasHindi = langs.any { it.equals("Hindi", ignoreCase = true) }
+            val isMulti = langs.any { it.equals("Multi", ignoreCase = true) } || langs.size > 1
             when {
-                stream.verifiedAudioLanguages.any { it.equals("Hindi", ignoreCase = true) } -> 120
-                langs.any { it.equals("Hindi", ignoreCase = true) } -> 100
-                langs.any { it.equals("Multi", ignoreCase = true) } -> 80
-                else -> 0
+                hasVerifiedHindi && !isMulti -> 140 // Verified Pure Hindi
+                hasVerifiedHindi && isMulti -> 120  // Verified Multi-Audio containing Hindi
+                hasHindi && !isMulti -> 100         // Hindi audio
+                hasHindi && isMulti -> 85           // Multi-Audio containing Hindi
+                else -> 10                          // Original / other language when Hindi is unavailable
             }
+        }.thenByDescending { stream ->
+            if (isHdrOrDolbyVision(stream)) 0 else 1
+        }.thenByDescending { stream ->
+            getResolutionRank(stream) // 1080p (4) -> 720p (3) -> 480p (2) -> 360p (1)
         }.thenByDescending { stream ->
             when (evaluateSourceStatus(stream)) {
                 SourcePlayabilityStatus.VERIFIED -> 100
@@ -1390,24 +1396,27 @@ private fun extractAudioLanguages(stream: StreamItem): List<String> {
     }
 
     val text = "${stream.name.orEmpty()} ${stream.title.orEmpty()} ${stream.filename.orEmpty()} ${stream.description.orEmpty()}".lowercase()
-    if (!result.contains("Hindi") && (text.contains("hindi") || text.contains("hin") || text.contains("bollywood"))) {
+    if (!result.contains("Hindi") && Regex("""\b(?:hindi|hin|bollywood)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
         result.add("Hindi")
     }
-    if (!result.contains("English") && (text.contains("english") || text.contains("eng"))) {
+    if (!result.contains("English") && Regex("""\b(?:english|eng)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
         result.add("English")
     }
-    if (!result.contains("Bengali") && (text.contains("bengali") || text.contains("bangla"))) {
+    if (!result.contains("Bengali") && Regex("""\b(?:bengali|bangla|ben)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
         result.add("Bengali")
     }
-    if (!result.contains("Tamil") && (text.contains("tamil") || text.contains("tam"))) {
+    if (!result.contains("Tamil") && Regex("""\b(?:tamil|tam)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
         result.add("Tamil")
     }
-    if (!result.contains("Multi") && (text.contains("multi") || text.contains("dual audio") || text.contains("dual-audio"))) {
+    if (!result.contains("Telugu") && Regex("""\b(?:telugu|tel)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+        result.add("Telugu")
+    }
+    if (!result.contains("Multi") && Regex("""\b(?:multi|dual[\s._-]*audio)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
         result.add("Multi")
     }
 
     if (result.isEmpty()) {
-        result.add("Multi")
+        result.add("Original")
     }
     return result.toList()
 }

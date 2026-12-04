@@ -304,7 +304,17 @@ class NuvioProvider private constructor(private val context: Context) {
         episode: Int?,
         title: String?,
         year: Int?,
-        originalLanguage: String? = null
+        originalLanguage: String? = null,
+        originalTitle: String? = null,
+        alternativeTitles: Set<String> = emptySet(),
+        tvdbId: Int? = null,
+        seasonYear: Int? = null,
+        seasonName: String? = null,
+        malId: Int? = null,
+        anilistId: Int? = null,
+        romajiTitle: String? = null,
+        englishTitle: String? = null,
+        seasonSpecificTitle: String? = null
     ): List<StreamItem> = executionSemaphore.withPermit {
         val startTime = System.currentTimeMillis()
         val cleanId = scraper.id.removePrefix("nuvio:")
@@ -344,7 +354,17 @@ class NuvioProvider private constructor(private val context: Context) {
                     imdbId = imdbId,
                     title = title,
                     year = year,
-                    repoId = "nuvio"
+                    repoId = "nuvio",
+                    originalTitle = originalTitle,
+                    alternativeTitles = alternativeTitles,
+                    tvdbId = tvdbId,
+                    seasonYear = seasonYear,
+                    seasonName = seasonName,
+                    malId = malId,
+                    anilistId = anilistId,
+                    romajiTitle = romajiTitle,
+                    englishTitle = englishTitle,
+                    seasonSpecificTitle = seasonSpecificTitle
                 )
             } ?: emptyList()
 
@@ -424,9 +444,11 @@ class NuvioProvider private constructor(private val context: Context) {
             return null
         }
 
-        // Discard HTML download/info pages that are not direct streams
+        // Discard HTML download/info pages and YouTube links that are not direct streams
         val lowerUrl = rawUrl.lowercase()
-        if (lowerUrl.endsWith(".html") || lowerUrl.endsWith(".htm") || lowerUrl.endsWith(".php")) {
+        if (lowerUrl.endsWith(".html") || lowerUrl.endsWith(".htm") || lowerUrl.endsWith(".php") ||
+            lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
+        ) {
             return null
         }
 
@@ -439,6 +461,7 @@ class NuvioProvider private constructor(private val context: Context) {
         val combinedText = listOfNotNull(
             result.title,
             result.name,
+            result.rawTitle,
             result.quality,
             result.size,
             result.language
@@ -454,19 +477,11 @@ class NuvioProvider private constructor(private val context: Context) {
             else -> "Direct Stream"
         }
 
-        // Audio language discovery with Hindi prioritization
-        val baseAudioLangs = AudioLanguageDiscovery.parseAudioLanguagesFromMetadata(
+        // Strict audio language discovery: rely ONLY on actual stream metadata, never assume Hindi from repo-level flags
+        val effectiveAudioLangs = AudioLanguageDiscovery.parseAudioLanguagesFromMetadata(
             combinedText,
             originalLanguage
         )
-
-        val effectiveAudioLangs = if (scraper.isHindiSupported || combinedText.contains("hindi", ignoreCase = true) || combinedText.contains("dual audio", ignoreCase = true)) {
-            if ("hi" !in baseAudioLangs && "Hindi" !in baseAudioLangs) {
-                listOf("hi") + baseAudioLangs
-            } else baseAudioLangs
-        } else {
-            baseAudioLangs
-        }
 
         val cleanTitle = result.title ?: result.name ?: targetTitle ?: "${scraper.name} Stream"
 

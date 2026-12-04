@@ -1,26 +1,23 @@
 package com.euthopiar.ui.components
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,12 +30,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -49,23 +47,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.euthopiar.R
 import com.euthopiar.data.update.ApkDownloadState
+import com.euthopiar.data.update.AppUpdateConfig
 import com.euthopiar.data.update.AppUpdateManager
 import com.euthopiar.data.update.ReleaseInfo
 import com.euthopiar.data.update.isRemoteUpdateAvailable
-import com.euthopiar.data.update.isRemoteVersionNewer
 import com.euthopiar.ui.navigation.LocalNavbarVisible
 import com.euthopiar.ui.settings.components.settingsPressable
 import com.euthopiar.ui.theme.AppFontFamily
-import com.euthopiar.ui.theme.LocalAmoledMode
 import com.euthopiar.ui.theme.LocalReduceMotion
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Locale
 
 /**
  * Parsed node representation of a release changelog entry.
@@ -208,107 +203,37 @@ fun parseReleaseChangelog(rawText: String): ParsedChangelog {
     )
 }
 
-/**
- * Release Media Showcase with Gold Hairline Borders.
- */
-@Composable
-private fun ReleasePhotoShowcase(
-    photos: List<String>,
-    modifier: Modifier = Modifier
-) {
-    if (photos.isEmpty()) return
+internal fun extractCleanPopupVersion(versionName: String, tagName: String = ""): String {
+    val candidate = versionName.trim().ifBlank { tagName.trim() }
+    return candidate.removePrefix("v").removePrefix("V").trim()
+}
 
-    val goldBorder = Brush.linearGradient(
-        listOf(
-            Color(0xFFFFE082).copy(alpha = 0.6f),
-            Color(0xFFFFC107).copy(alpha = 0.3f),
-            Color(0xFFFFE082).copy(alpha = 0.5f)
-        )
-    )
+internal fun formatPopupVersionLabel(versionName: String, tagName: String = ""): String {
+    val clean = extractCleanPopupVersion(versionName, tagName)
+    return if (clean.isNotBlank()) "Version $clean" else "Version"
+}
 
-    if (photos.size == 1) {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(175.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .border(0.75.dp, goldBorder, RoundedCornerShape(16.dp))
-        ) {
-            AppAsyncImage(
-                model = photos.first(),
-                contentDescription = "Release Preview",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        }
-    } else {
-        val pagerState = rememberPagerState(pageCount = { photos.size })
-        Column(
-            modifier = modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(175.dp)
-            ) { page ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 2.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(0.75.dp, goldBorder, RoundedCornerShape(16.dp))
-                ) {
-                    AppAsyncImage(
-                        model = photos[page],
-                        contentDescription = "Release Preview ${page + 1}",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Animated dot indicator pills in gold
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                photos.indices.forEach { index ->
-                    val isSelected = pagerState.currentPage == index
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (isSelected) 18.dp else 5.dp,
-                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 650f),
-                        label = "dotWidth"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .height(5.dp)
-                            .width(dotWidth)
-                            .clip(CircleShape)
-                            .background(if (isSelected) Color(0xFFFFD54F) else Color(0xFFFFD54F).copy(alpha = 0.28f))
-                    )
-                }
-            }
-        }
-    }
+internal fun shouldDisplayUpdatePopup(
+    isUpdateSystemEnabled: Boolean,
+    isNewerUpdate: Boolean,
+    downloadState: ApkDownloadState
+): Boolean {
+    if (!isUpdateSystemEnabled) return false
+    return isNewerUpdate ||
+        downloadState is ApkDownloadState.Downloading ||
+        downloadState is ApkDownloadState.ReadyToInstall ||
+        downloadState is ApkDownloadState.Error
 }
 
 /**
- * MOVIE HUB — Premium Black & Gold Cinematic Software Update Popup.
+ * MOVIE HUB — Minimal Red & Black Software Update Popup.
  *
- * Designed with luxury aesthetics:
- * - Obsidian deep black background with soft gold glow halo.
- * - Rounded dialog with subtle multi-stop gold hairline border.
- * - MOVIE HUB official logo badge at the top with ambient gold backlighting.
- * - Heading: "A NEW EXPERIENCE AWAITS" in radiant gold typography.
- * - Side-by-side installed vs available version comparison card.
- * - Display release title and GitHub release notes.
- * - Stylish gold download progress bar with real-time percentage and byte counters.
- * - Clear cinematic buttons: DOWNLOAD UPDATE, LATER, INSTALL UPDATE.
- * - Official branding: MOVIE HUB · Developer: AYUSH.
+ * Strictly contains only:
+ * - Top-right circular Close icon (same action as Later)
+ * - "New Update" centered heading (New = White, Update = Bright Red)
+ * - Rounded outlined "Version [Latest Version]" badge with red version highlight
+ * - Full-width red gradient "Update Now" button
+ * - Full-width dark outlined "Later" button
  */
 @Composable
 fun UpdateInfoDialog(
@@ -318,19 +243,16 @@ fun UpdateInfoDialog(
     onDismiss: () -> Unit,
     onDownloadAndInstall: (ReleaseInfo) -> Unit,
     onTriggerInstall: (File, String) -> Unit,
-    onSkipVersion: (String) -> Unit,
+    onSkipVersion: (String) -> Unit = {},
     modifier: Modifier = Modifier,
-    hazeState: HazeState? = null
+    hazeState: HazeState? = null,
+    currentVersionCodeOverride: Int? = null
 ) {
-    if (!com.euthopiar.data.update.AppUpdateConfig.IS_UPDATE_SYSTEM_ENABLED) {
-        onDismiss()
-        return
-    }
     val context = LocalContext.current
     val updateManager = remember(context) { AppUpdateManager.getInstance(context) }
-    val scrollState = rememberScrollState()
-    val isNewerUpdate = remember(currentVersion, release.tagName, release.versionCode) {
-        val curCode = updateManager.getCurrentVersionCode()
+
+    val isNewerUpdate = remember(currentVersion, currentVersionCodeOverride, release.tagName, release.versionName, release.versionCode) {
+        val curCode = currentVersionCodeOverride ?: updateManager.getCurrentVersionCode()
         isRemoteUpdateAvailable(
             currentVersionCode = curCode,
             remoteVersionCode = release.versionCode,
@@ -339,19 +261,21 @@ fun UpdateInfoDialog(
         )
     }
 
-    val formattedSize = remember(release.apkSizeBytes) {
-        if (release.apkSizeBytes > 0L) {
-            String.format(Locale.US, "%.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
-        } else null
-    }
+    val shouldShow = shouldDisplayUpdatePopup(
+        isUpdateSystemEnabled = AppUpdateConfig.IS_UPDATE_SYSTEM_ENABLED,
+        isNewerUpdate = isNewerUpdate,
+        downloadState = downloadState
+    )
 
-    val parsedChangelog = remember(release.changelog) {
-        parseReleaseChangelog(release.changelog)
+    if (!shouldShow) {
+        LaunchedEffect(release.versionName, currentVersion) {
+            onDismiss()
+        }
+        return
     }
 
     val coroutineScope = rememberCoroutineScope()
     val reduceMotion = LocalReduceMotion.current
-    val isAmoled = LocalAmoledMode.current
     val navbarVisible = LocalNavbarVisible.current
 
     DisposableEffect(Unit) {
@@ -370,7 +294,7 @@ fun UpdateInfoDialog(
         } else {
             dialogProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 550f)
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
             )
         }
     }
@@ -384,7 +308,7 @@ fun UpdateInfoDialog(
                 } else {
                     dialogProgress.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 180)
+                        animationSpec = tween(durationMillis = 160)
                     )
                     onDismiss()
                 }
@@ -392,27 +316,34 @@ fun UpdateInfoDialog(
         }
     }
 
-    BackHandler(enabled = !release.isMandatory) { dismissWithAnim() }
+    BackHandler(enabled = true) { dismissWithAnim() }
 
     val animValue = dialogProgress.value
-    val scrimAlpha = if (reduceMotion) 0.80f else (0.80f * animValue).coerceIn(0f, 0.80f)
-    val cardScale = if (reduceMotion) 1f else 0.94f + 0.06f * animValue
-    val cardTranslationY = if (reduceMotion) 0f else (1f - animValue) * 30f
+    val scrimAlpha = if (reduceMotion) 0.82f else (0.82f * animValue).coerceIn(0f, 0.82f)
+    val cardScale = if (reduceMotion) 1f else 0.93f + 0.07f * animValue
+    val cardTranslationY = if (reduceMotion) 0f else (1f - animValue) * 24f
     val cardAlpha = if (reduceMotion) 1f else animValue.coerceIn(0f, 1f)
 
-    val cardShape = RoundedCornerShape(26.dp)
-    val cardFill = if (isAmoled) Color.Black.copy(alpha = 0.96f) else Color(0xFF090A0E).copy(alpha = 0.94f)
-    val fallbackColor = if (isAmoled) Color.Black else Color(0xFF090A0E)
-
-    // Cinematic Gold Border Brush
-    val goldBorderBrush = Brush.verticalGradient(
-        listOf(
-            Color(0xFFFFDF7A).copy(alpha = 0.75f),
-            Color(0xFFFFC107).copy(alpha = 0.40f),
-            Color(0xFF8D6E12).copy(alpha = 0.20f),
-            Color(0xFFFFD54F).copy(alpha = 0.60f)
+    val cardShape = RoundedCornerShape(28.dp)
+    val cardBackgroundBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFF101014),
+            Color(0xFF070709),
+            Color(0xFF050507)
         )
     )
+    val redBorderBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFFFF3842).copy(alpha = 0.72f),
+            Color(0xFFE50914).copy(alpha = 0.36f),
+            Color(0xFF7A070D).copy(alpha = 0.28f),
+            Color(0xFFE50914).copy(alpha = 0.52f)
+        )
+    )
+
+    val cleanVersion = remember(release.versionName, release.tagName) {
+        extractCleanPopupVersion(release.versionName, release.tagName)
+    }
 
     val isDownloading = downloadState is ApkDownloadState.Downloading
     val isReadyToInstall = downloadState is ApkDownloadState.ReadyToInstall
@@ -421,45 +352,52 @@ fun UpdateInfoDialog(
         modifier = modifier
             .fillMaxSize()
             .zIndex(100f)
+            .testTag("update_dialog_root")
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = {
-                    if (!release.isMandatory) {
-                        dismissWithAnim()
-                    }
-                }
+                onClick = { dismissWithAnim() }
             ),
         contentAlignment = Alignment.Center
     ) {
-        // Deep Cinema Scrim backdrop
+        // Full-screen dark overlay with slight background blur
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hazeState != null) {
+                        Modifier.hazeEffect(state = hazeState) {
+                            blurRadius = 16.dp
+                            tints = listOf(HazeTint(Color.Black.copy(alpha = scrimAlpha)))
+                            fallbackTint = HazeTint(Color.Black.copy(alpha = scrimAlpha))
+                        }
+                    } else {
+                        Modifier.background(Color.Black.copy(alpha = scrimAlpha))
+                    }
+                )
         )
 
-        // Soft Gold Ambient Radial Glow behind the Card
+        // Subtle red radial ambient glow behind the centered card
         Box(
             modifier = Modifier
-                .size(380.dp)
+                .size(width = 360.dp, height = 310.dp)
                 .graphicsLayer {
-                    alpha = cardAlpha * 0.7f
+                    alpha = cardAlpha * 0.85f
                     scaleX = cardScale
                     scaleY = cardScale
                 }
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFFFFC107).copy(alpha = 0.16f),
-                            Color(0xFFFFB300).copy(alpha = 0.06f),
+                            Color(0xFFE50914).copy(alpha = 0.24f),
+                            Color(0xFFB71C1C).copy(alpha = 0.08f),
                             Color.Transparent
                         )
                     )
                 )
         )
 
-        // Modal Dialog Card
+        // Centered Dark Card with Red Glow Border
         Box(
             modifier = Modifier
                 .graphicsLayer {
@@ -468,693 +406,268 @@ fun UpdateInfoDialog(
                     translationY = cardTranslationY
                     alpha = cardAlpha
                 }
-                .widthIn(max = 410.dp)
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 360.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
-                .padding(horizontal = 20.dp)
+                .testTag("update_dialog_card")
+                .shadow(
+                    elevation = 24.dp,
+                    shape = cardShape,
+                    ambientColor = Color(0xFFE50914).copy(alpha = 0.40f),
+                    spotColor = Color(0xFFE50914).copy(alpha = 0.45f)
+                )
+                .clip(cardShape)
+                .background(cardBackgroundBrush)
+                .border(
+                    width = 1.dp,
+                    brush = redBorderBrush,
+                    shape = cardShape
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { /* prevent modal dismiss on card click */ }
-                )
-                .clip(cardShape)
-                .then(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hazeState != null) {
-                        Modifier.hazeEffect(state = hazeState) {
-                            blurRadius = 24.dp
-                            tints = listOf(HazeTint(cardFill))
-                            fallbackTint = HazeTint(fallbackColor)
-                        }
-                    } else {
-                        Modifier.background(fallbackColor)
-                    }
-                )
-                .border(
-                    width = 1.dp,
-                    brush = goldBorderBrush,
-                    shape = cardShape
+                    onClick = { /* consume tap inside card */ }
                 )
         ) {
-            // Main Content Area: Header + Scrollable Changelog
+            // Card Body (Responsive vertical scroll on small screens)
             Column(
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, top = 40.dp, bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Header Block
-                Column(
+                // A. Heading: "New Update" (New = White, Update = Bright Red)
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White)) {
+                            append("New ")
+                        }
+                        withStyle(SpanStyle(color = Color(0xFFFF2A36))) {
+                            append("Update")
+                        }
+                    },
+                    style = TextStyle(
+                        fontFamily = AppFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 27.sp,
+                        lineHeight = 32.sp,
+                        letterSpacing = (-0.01).em
+                    ),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("update_dialog_heading")
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // B. Version: "Version [Latest Version]" inside rounded outlined badge
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // MOVIE HUB Official Logo Emblem Tile with Gold Aura
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(0xFF282215),
-                                        Color(0xFF13110C)
-                                    )
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.linearGradient(
-                                    listOf(
-                                        Color(0xFFFFDF7A),
-                                        Color(0xFFFFC107).copy(alpha = 0.5f),
-                                        Color(0xFFFFE082)
-                                    )
-                                ),
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_moviehub_logo),
-                            contentDescription = "MOVIE HUB Logo",
-                            modifier = Modifier.size(34.dp),
-                            contentScale = ContentScale.Fit
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF150A0C))
+                        .border(
+                            width = 1.dp,
+                            color = Color(0xFFE50914).copy(alpha = 0.50f),
+                            shape = RoundedCornerShape(50)
                         )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Heading: "A NEW EXPERIENCE AWAITS" in radiant gold gradient
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("update_dialog_version_badge"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "A NEW EXPERIENCE AWAITS",
-                        style = TextStyle(
-                            fontFamily = AppFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            lineHeight = 22.sp,
-                            letterSpacing = 0.12.em,
-                            brush = Brush.linearGradient(
-                                listOf(
-                                    Color(0xFFFFF7DB),
-                                    Color(0xFFFFD54F),
-                                    Color(0xFFFFB300)
-                                )
-                            )
-                        ),
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Subtitle / Developer Attribution
-                    Text(
-                        text = "MOVIE HUB OFFICIAL UPDATE · DEVELOPER: AYUSH",
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = Color.White.copy(alpha = 0.86f))) {
+                                append("Version")
+                            }
+                            if (cleanVersion.isNotBlank()) {
+                                append(" ")
+                                withStyle(SpanStyle(color = Color(0xFFFF3842), fontWeight = FontWeight.Bold)) {
+                                    append(cleanVersion)
+                                }
+                            }
+                        },
                         style = TextStyle(
                             fontFamily = AppFontFamily,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 10.5.sp,
-                            letterSpacing = 0.10.em,
-                            color = Color(0xFFFFD54F).copy(alpha = 0.75f)
+                            fontSize = 13.5.sp,
+                            letterSpacing = 0.02.em
                         ),
                         textAlign = TextAlign.Center
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(28.dp))
 
-                    // Version Comparison Module: Installed vs Available
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF12131A))
-                            .border(
-                                width = 0.5.dp,
-                                color = Color(0xFFFFD54F).copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Current Installed Version
-                            Column(horizontalAlignment = Alignment.Start) {
-                                Text(
-                                    text = "INSTALLED",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 9.5.sp,
-                                        letterSpacing = 0.08.em,
-                                        color = Color.White.copy(alpha = 0.45f)
-                                    )
-                                )
-                                Text(
-                                    text = "v$currentVersion",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.5.sp,
-                                        color = Color.White.copy(alpha = 0.85f)
-                                    )
-                                )
-                            }
-
-                            // Directional Golden Arrow
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF262012))
-                                    .border(0.5.dp, Color(0xFFFFD54F).copy(alpha = 0.40f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "➔",
-                                    style = TextStyle(
-                                        fontSize = 12.sp,
-                                        color = Color(0xFFFFD54F)
-                                    )
-                                )
-                            }
-
-                            // Available Remote Version
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "AVAILABLE",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 9.5.sp,
-                                        letterSpacing = 0.08.em,
-                                        color = Color(0xFFFFD54F)
-                                    )
-                                )
-                                Text(
-                                    text = "v${release.versionName}",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = Color(0xFFFFF2B2)
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    // Metadata Subtext (Size & Date)
-                    val metadataLine = buildString {
-                        if (formattedSize != null) {
-                            append(formattedSize)
-                            append(" · ")
-                        }
-                        append("Released ")
-                        append(release.publishedAt)
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
+                // Minimal download failure notice only if download fails
+                if (downloadState is ApkDownloadState.Error) {
                     Text(
-                        text = metadataLine,
+                        text = downloadState.message,
                         style = TextStyle(
                             fontFamily = AppFontFamily,
                             fontWeight = FontWeight.Normal,
-                            fontSize = 11.5.sp,
-                            color = Color.White.copy(alpha = 0.45f)
+                            fontSize = 12.sp,
+                            color = Color(0xFFFF6B70)
                         ),
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .testTag("update_dialog_error")
+                            .padding(bottom = 12.dp)
                     )
                 }
 
-                // Subtle Gold Divider
+                // C. Update Button: Full-width red gradient "Update Now"
+                val updateButtonShape = RoundedCornerShape(16.dp)
+                val updateButtonBrush = Brush.horizontalGradient(
+                    colors = if (isDownloading) {
+                        listOf(
+                            Color(0xFFE50914).copy(alpha = 0.65f),
+                            Color(0xFFB80710).copy(alpha = 0.65f)
+                        )
+                    } else {
+                        listOf(
+                            Color(0xFFFF333E),
+                            Color(0xFFE50914),
+                            Color(0xFFB80710)
+                        )
+                    }
+                )
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(0.5.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    Color(0xFFFFD54F).copy(alpha = 0.30f),
-                                    Color.Transparent
-                                )
-                            )
+                        .height(50.dp)
+                        .shadow(
+                            elevation = if (isDownloading) 4.dp else 14.dp,
+                            shape = updateButtonShape,
+                            ambientColor = Color(0xFFE50914).copy(alpha = 0.50f),
+                            spotColor = Color(0xFFE50914).copy(alpha = 0.55f)
                         )
-                )
-
-                // Scrollable Changelog Body
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = 24.dp, vertical = 14.dp)
-                ) {
-                    // Release Photos Showcase (if present)
-                    if (parsedChangelog.photos.isNotEmpty()) {
-                        ReleasePhotoShowcase(
-                            photos = parsedChangelog.photos,
-                            modifier = Modifier.padding(bottom = 12.dp)
+                        .clip(updateButtonShape)
+                        .background(updateButtonBrush)
+                        .border(
+                            width = 0.75.dp,
+                            color = Color(0xFFFF7A82).copy(alpha = 0.45f),
+                            shape = updateButtonShape
                         )
-                    }
-
-                    // Release Title Block
-                    if (release.releaseTitle.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(bottom = 10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(14.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFFFD54F))
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = release.releaseTitle,
-                                style = TextStyle(
-                                    fontFamily = AppFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    color = Color.White
-                                )
-                            )
-                        }
-                    }
-
-                    // "WHAT'S NEW" section header
-                    Text(
-                        text = "WHAT'S NEW",
-                        style = TextStyle(
-                            fontFamily = AppFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.12.em,
-                            color = Color(0xFFFFD54F).copy(alpha = 0.85f)
+                        .testTag("update_dialog_update_now")
+                        .settingsPressable(
+                            enabled = !isDownloading,
+                            role = Role.Button,
+                            onClick = {
+                                if (isReadyToInstall) {
+                                    onTriggerInstall(
+                                        (downloadState as ApkDownloadState.ReadyToInstall).apkFile,
+                                        release.htmlUrl
+                                    )
+                                } else {
+                                    onDownloadAndInstall(release)
+                                }
+                            }
                         ),
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-
-                    // Structured Changelog Items
-                    parsedChangelog.nodes.forEach { node ->
-                        when (node) {
-                            is ChangelogNode.Header -> {
-                                Text(
-                                    text = node.title,
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.5.sp,
-                                        lineHeight = 19.sp,
-                                        color = Color(0xFFFFF2B2)
-                                    ),
-                                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
-                                )
-                            }
-                            is ChangelogNode.FeatureBullet -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.5.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text(
-                                        text = "◆",
-                                        style = TextStyle(
-                                            fontFamily = AppFontFamily,
-                                            fontSize = 8.sp,
-                                            color = Color(0xFFFFD54F).copy(alpha = 0.85f)
-                                        ),
-                                        modifier = Modifier.padding(end = 8.dp, top = 4.dp)
-                                    )
-                                    val annotated = buildAnnotatedString {
-                                        if (!node.title.isNullOrBlank()) {
-                                            withStyle(
-                                                SpanStyle(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = Color.White
-                                                )
-                                            ) {
-                                                append(node.title)
-                                                append(": ")
-                                            }
-                                        }
-                                        withStyle(
-                                            SpanStyle(
-                                                fontWeight = FontWeight.Normal,
-                                                color = Color.White.copy(alpha = 0.72f)
-                                            )
-                                        ) {
-                                            append(node.description)
-                                        }
-                                    }
-                                    Text(
-                                        text = annotated,
-                                        style = TextStyle(
-                                            fontFamily = AppFontFamily,
-                                            fontSize = 13.sp,
-                                            lineHeight = 18.5.sp
-                                        )
-                                    )
-                                }
-                            }
-                            is ChangelogNode.Paragraph -> {
-                                Text(
-                                    text = node.text,
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.5.sp,
-                                        color = Color.White.copy(alpha = 0.72f)
-                                    ),
-                                    modifier = Modifier.padding(vertical = 3.5.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Bottom padding spacer to clear the pinned action dock
-                    Spacer(modifier = Modifier.height(130.dp))
-                }
-            }
-
-            // Pinned Bottom Action Dock over Upward Black Gradient Mask
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                cardFill.copy(alpha = 0.75f),
-                                cardFill.copy(alpha = 0.98f),
-                                cardFill
-                            )
-                        )
-                    )
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    contentAlignment = Alignment.Center
                 ) {
-                    // Stylish Download Progress Bar (when Downloading)
-                    if (downloadState is ApkDownloadState.Downloading) {
-                        val percent = (downloadState.progressFraction * 100).toInt()
-                        val curMb = downloadState.downloadedBytes / (1024.0 * 1024.0)
-                        val totMb = downloadState.totalBytes / (1024.0 * 1024.0)
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF151410))
-                                .border(
-                                    width = 0.5.dp,
-                                    color = Color(0xFFFFD54F).copy(alpha = 0.25f),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFFFD54F))
-                                    )
-                                    Text(
-                                        text = "DOWNLOADING PATCH",
-                                        style = TextStyle(
-                                            fontFamily = AppFontFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp,
-                                            letterSpacing = 0.08.em,
-                                            color = Color(0xFFFFD54F)
-                                        )
-                                    )
-                                }
-                                Text(
-                                    text = "$percent%",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = Color(0xFFFFF2B2)
-                                    )
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // Custom Gold Gradient Progress Bar
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF262319))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(fraction = downloadState.progressFraction.coerceIn(0.01f, 1f))
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(
-                                                    Color(0xFFFFF2B2),
-                                                    Color(0xFFFFD54F),
-                                                    Color(0xFFFF9800)
-                                                )
-                                            )
-                                        )
-                                )
-                            }
-
-                            if (downloadState.totalBytes > 0L) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = String.format(Locale.US, "%.1f MB / %.1f MB", curMb, totMb),
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontSize = 10.5.sp,
-                                        color = Color.White.copy(alpha = 0.50f)
-                                    ),
-                                    modifier = Modifier.align(Alignment.End)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-
-                    // Download Error Notice (when Error)
-                    if (downloadState is ApkDownloadState.Error) {
-                        Text(
-                            text = "Download issue: ${downloadState.message}",
-                            style = TextStyle(
-                                fontFamily = AppFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 11.5.sp,
-                                color = Color(0xFFFF6B6B)
-                            ),
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    }
-
-                    // Primary Action Button: Metallic Gold Gradient Pill
-                    val primaryButtonBrush = if (isDownloading) {
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0xFFFFD54F).copy(alpha = 0.45f),
-                                Color(0xFFFFB300).copy(alpha = 0.45f)
-                            )
-                        )
-                    } else if (!isNewerUpdate && !isReadyToInstall && downloadState !is ApkDownloadState.Error) {
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0xFF262012),
-                                Color(0xFF1E190E)
-                            )
-                        )
-                    } else {
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0xFFFFE57F),
-                                Color(0xFFFFC107),
-                                Color(0xFFFFA000)
-                            )
-                        )
-                    }
-
-                    val isPrimaryActive = isNewerUpdate || isReadyToInstall || downloadState is ApkDownloadState.Error
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(CircleShape)
-                            .background(primaryButtonBrush)
-                            .border(
-                                width = 0.5.dp,
-                                color = if (isPrimaryActive) Color(0xFFFFF2B2).copy(alpha = 0.60f) else Color(0xFFFFD54F).copy(alpha = 0.35f),
-                                shape = CircleShape
-                            )
-                            .settingsPressable(
-                                enabled = !isDownloading,
-                                onClick = {
-                                    if (isReadyToInstall) {
-                                        onTriggerInstall((downloadState as ApkDownloadState.ReadyToInstall).apkFile, release.htmlUrl)
-                                    } else if (downloadState is ApkDownloadState.Error) {
-                                        onDownloadAndInstall(release)
-                                    } else if (isNewerUpdate && release.apkDownloadUrl != null) {
-                                        onDownloadAndInstall(release)
-                                    } else if (!isNewerUpdate) {
-                                        dismissWithAnim()
-                                    } else {
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {}
-                                    }
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    if (isDownloading) {
+                        val dlState = downloadState as ApkDownloadState.Downloading
+                        val percent = (dlState.progressFraction * 100).toInt().coerceIn(0, 100)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            if (isDownloading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    color = Color(0xFF141005),
-                                    strokeWidth = 2.dp
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (dlState.totalBytes > 0L) "Downloading $percent%" else "Downloading...",
+                                style = TextStyle(
+                                    fontFamily = AppFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = Color.White
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "DOWNLOADING UPDATE...",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        letterSpacing = 0.08.em,
-                                        color = Color(0xFF141005)
-                                    )
-                                )
-                            } else {
-                                val primaryText = when {
-                                    isReadyToInstall -> "INSTALL UPDATE"
-                                    downloadState is ApkDownloadState.Error -> "RETRY DOWNLOAD"
-                                    isNewerUpdate && release.apkDownloadUrl != null -> "DOWNLOAD UPDATE"
-                                    !isNewerUpdate -> "ALREADY UP TO DATE"
-                                    else -> "VIEW RELEASE PAGE"
-                                }
-                                val primaryTextColor = if (isPrimaryActive) Color(0xFF141005) else Color(0xFFFFD54F)
-                                Text(
-                                    text = primaryText,
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        letterSpacing = 0.08.em,
-                                        color = primaryTextColor
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Secondary Action Button: "LATER" (Translucent Gold Pill)
-                    if (!release.isMandatory) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .border(
-                                        width = 0.5.dp,
-                                        color = Color(0xFFFFD54F).copy(alpha = 0.35f),
-                                        shape = CircleShape
-                                    )
-                                    .background(Color(0xFF1A1710))
-                                    .settingsPressable(onClick = dismissWithAnim)
-                                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "LATER",
-                                    style = TextStyle(
-                                        fontFamily = AppFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.5.sp,
-                                        letterSpacing = 0.08.em,
-                                        color = Color(0xFFFFD54F)
-                                    )
-                                )
-                            }
-
-                            if (isNewerUpdate) {
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .settingsPressable(
-                                            onClick = {
-                                                onSkipVersion(release.versionName)
-                                                dismissWithAnim()
-                                            }
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Skip version",
-                                        style = TextStyle(
-                                            fontFamily = AppFontFamily,
-                                            fontWeight = FontWeight.Normal,
-                                            fontSize = 11.5.sp,
-                                            color = Color.White.copy(alpha = 0.40f)
-                                        )
-                                    )
-                                }
-                            }
+                            )
                         }
                     } else {
-                        // Notice for Mandatory Updates
+                        val buttonText = when {
+                            isReadyToInstall -> "Install Now"
+                            else -> "Update Now"
+                        }
                         Text(
-                            text = "This update contains essential security or platform fixes and is required.",
+                            text = buttonText,
                             style = TextStyle(
                                 fontFamily = AppFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 11.sp,
-                                color = Color(0xFFFFD54F).copy(alpha = 0.65f)
-                            ),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                letterSpacing = 0.01.em,
+                                color = Color.White
+                            )
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // D. Later Button: Thin grey border, black/transparent background, white text
+                val laterButtonShape = RoundedCornerShape(16.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(laterButtonShape)
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .border(
+                            width = 1.dp,
+                            color = Color(0xFF4A4A52).copy(alpha = 0.72f),
+                            shape = laterButtonShape
+                        )
+                        .testTag("update_dialog_later")
+                        .settingsPressable(
+                            role = Role.Button,
+                            onClick = dismissWithAnim
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Later",
+                        style = TextStyle(
+                            fontFamily = AppFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = Color.White
+                        )
+                    )
+                }
+            }
+
+            // Top-right small circular close icon (rendered above body so clicks are never intercepted)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(2f)
+                    .padding(top = 16.dp, end = 16.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(
+                        width = 0.75.dp,
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = CircleShape
+                    )
+                    .testTag("update_dialog_close")
+                    .settingsPressable(
+                        role = Role.Button,
+                        onClick = dismissWithAnim
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close",
+                    tint = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }
