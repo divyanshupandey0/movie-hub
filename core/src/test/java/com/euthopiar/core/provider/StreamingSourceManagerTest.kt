@@ -195,8 +195,9 @@ class StreamingSourceManagerTest {
 
         val best = manager.selectBestStream(listOf(stream720, stream1080, stream4k))
         assertNotNull(best)
-        assertEquals("4K Stream", best?.name)
-        assertEquals("2160p", best?.quality)
+        // Automatic selection must cap at 1080p and exclude 4K/2160p
+        assertEquals("1080p Stream", best?.name)
+        assertEquals("1080p", best?.quality)
 
         // Without 4K
         val secondBest = manager.selectBestStream(listOf(stream720, stream1080))

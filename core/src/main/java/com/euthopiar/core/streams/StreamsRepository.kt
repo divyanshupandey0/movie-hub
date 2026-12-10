@@ -38,6 +38,9 @@ object StreamsRepository {
     val sessionFailedStreamKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val sessionFailedReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    @Volatile
+    var onSourceFailure: ((providerId: String, providerName: String, contentKey: String, reason: String, url: String?) -> Unit)? = null
+
     private fun isAutoPlayQualityEligible(stream: StreamItem): Boolean {
         val text = listOfNotNull(stream.quality, stream.name, stream.title, stream.filename, stream.description).joinToString(" ").lowercase()
         val is4kOr2k = Regex("""(?i)\b(?:4k|uhd|2160p?|1440p?|2k)\b""").containsMatchIn(text)
@@ -54,6 +57,15 @@ object StreamsRepository {
             com.euthopiar.core.backend.cache.SmartSourceCache.getInstance().markUrlFailed(clean)
         }
         android.util.Log.w("MovieHubStreaming", "Recorded non-working stream [$clean]: $reason")
+        runCatching {
+            onSourceFailure?.invoke(
+                clean,
+                clean,
+                lastLoadedKey ?: activeRequestKey ?: "",
+                reason,
+                clean.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            )
+        }
 
         _uiState.update { current ->
             val updatedGroups = current.groups.map { g ->
@@ -245,21 +257,32 @@ object StreamsRepository {
         val cached = if (!forceRefresh) (streamCache.get(contentKey) ?: streamCache.get(requestToken)) else null
         val now = System.currentTimeMillis()
         if (cached != null && (now - cached.timestampMs) < STREAM_CACHE_TTL_MS && cached.groups.any { it.streams.isNotEmpty() }) {
-            val allCached = cached.groups.flatMap { it.streams }.filterNot { s ->
-                val sKey = s.playableDirectUrl ?: s.url ?: s.effectiveMagnetOrHash ?: s.addonId
-                sessionFailedStreamKeys.contains(sKey) || sessionFailedStreamKeys.contains(s.addonId)
+            val filteredGroups = cached.groups.map { g ->
+                g.copy(
+                    streams = g.streams.filterNot { s ->
+                        val sKey = s.playableDirectUrl ?: s.url ?: s.effectiveMagnetOrHash ?: s.addonId
+                        sessionFailedStreamKeys.contains(sKey) ||
+                            sessionFailedStreamKeys.contains(s.addonId) ||
+                            com.euthopiar.core.provider.StreamingSourceManager.isSignedUrlExpired(s.playableDirectUrl)
+                    }
+                )
             }
+            val allCached = filteredGroups.flatMap { it.streams }
             if (allCached.isNotEmpty()) {
                 _uiState.value = StreamsUiState(
                     requestToken = requestToken,
-                    groups = cached.groups,
+                    groups = filteredGroups,
                     isAnyLoading = false,
-                    autoPlayStream = allCached.firstOrNull { it.playableDirectUrl != null && isAutoPlayQualityEligible(it) },
+                    autoPlayStream = com.euthopiar.core.provider.StreamingSourceManager.getInstance().selectBestStream(allCached)
+                        ?: allCached.firstOrNull { it.playableDirectUrl != null && isAutoPlayQualityEligible(it) },
                     emptyStateReason = null
                 )
                 lastLoadedKey = contentKey
                 activeRequestKey = null
                 return
+            } else {
+                streamCache.remove(contentKey)
+                streamCache.remove(requestToken)
             }
         }
 
@@ -534,8 +557,13 @@ object StreamsRepository {
                         it.playableDirectUrl != null && isAutoPlayQualityEligible(it)
                     }
 
-                    if (allAvailable.isNotEmpty()) {
-                        val cachedData = CachedStreams(System.currentTimeMillis(), updatedGroups)
+                    val cacheableGroups = updatedGroups.map { g ->
+                        g.copy(streams = g.streams.filterNot {
+                            com.euthopiar.core.provider.StreamingSourceManager.isSignedUrlExpired(it.playableDirectUrl)
+                        })
+                    }
+                    if (cacheableGroups.any { it.streams.isNotEmpty() }) {
+                        val cachedData = CachedStreams(System.currentTimeMillis(), cacheableGroups)
                         streamCache.put(contentKey, cachedData)
                         streamCache.put(requestToken, cachedData)
                     }
@@ -579,6 +607,7 @@ object StreamsRepository {
                         else -> normType.lowercase()
                     }
                     launch(Dispatchers.IO) {
+                        val startScraperTime = System.currentTimeMillis()
                         try {
                             android.util.Log.d(
                                 "MovieHubStreaming",
@@ -608,7 +637,15 @@ object StreamsRepository {
                                     englishTitle = cachedEnriched?.englishTitle,
                                     seasonSpecificTitle = season?.let { cachedEnriched?.seasonSpecificTitles?.get(it)?.firstOrNull() }
                                 )
-                            } ?: emptyList()
+                            }
+                            val duration = System.currentTimeMillis() - startScraperTime
+                            if (results == null) {
+                                com.euthopiar.core.provider.StreamingSourceManager.getInstance()
+                                    .recordRequestOutcome(addonId, duration, false, "Request timed out (8s)")
+                                runCatching { onSourceFailure?.invoke(addonId, scraper.name, contentKey, "Timed out after ${duration}ms", null) }
+                                updateGroupResult(addonId, emptyList(), "Request timed out")
+                                return@launch
+                            }
 
                             val streamItems = results.map { res ->
                                 res.toStreamItem(
@@ -619,13 +656,21 @@ object StreamsRepository {
                                 )
                             }
                             val verifiedStreams = com.euthopiar.core.matcher.MatchScorer.filterAndRankStreams(streamHints, streamItems)
-                            android.util.Log.d("MovieHubStreaming", "Scraper [${scraper.name}] delivered ${verifiedStreams.size} verified streams (raw: ${streamItems.size})")
+                                .filterNot { com.euthopiar.core.provider.StreamingSourceManager.isSignedUrlExpired(it.playableDirectUrl) }
+                            com.euthopiar.core.provider.StreamingSourceManager.getInstance()
+                                .recordRequestOutcome(addonId, duration, true)
+                            android.util.Log.d("MovieHubStreaming", "Scraper [${scraper.name}] delivered ${verifiedStreams.size} verified streams (raw: ${streamItems.size}) in ${duration}ms")
 
                             updateGroupResult(addonId, verifiedStreams, null)
                         } catch (t: Throwable) {
                             if (t is kotlinx.coroutines.CancellationException) throw t
+                            val duration = System.currentTimeMillis() - startScraperTime
+                            val errMsg = t.localizedMessage ?: "Failed to resolve streams"
+                            com.euthopiar.core.provider.StreamingSourceManager.getInstance()
+                                .recordRequestOutcome(addonId, duration, false, errMsg)
+                            runCatching { onSourceFailure?.invoke(addonId, scraper.name, contentKey, errMsg, null) }
                             android.util.Log.e("MovieHubStreaming", "Scraper [${scraper.name}] failed: ${t.localizedMessage}", t)
-                            updateGroupResult(addonId, emptyList(), t.localizedMessage ?: "Failed to resolve streams")
+                            updateGroupResult(addonId, emptyList(), errMsg)
                         }
                     }
                 }
@@ -640,6 +685,7 @@ object StreamsRepository {
                         else -> normType.lowercase()
                     }
                     launch(Dispatchers.IO) {
+                        val startNuvioTime = System.currentTimeMillis()
                         try {
                             android.util.Log.d(
                                 "MovieHubStreaming",
@@ -667,16 +713,32 @@ object StreamsRepository {
                                     englishTitle = cachedEnriched?.englishTitle,
                                     seasonSpecificTitle = season?.let { cachedEnriched?.seasonSpecificTitles?.get(it)?.firstOrNull() }
                                 )
-                            } ?: emptyList()
+                            }
+                            val duration = System.currentTimeMillis() - startNuvioTime
+                            if (streams == null) {
+                                com.euthopiar.core.provider.StreamingSourceManager.getInstance()
+                                    .recordRequestOutcome(addonId, duration, false, "Request timed out (8s)")
+                                runCatching { onSourceFailure?.invoke(addonId, scraper.name, contentKey, "Timed out after ${duration}ms", null) }
+                                updateGroupResult(addonId, emptyList(), "Request timed out")
+                                return@launch
+                            }
 
                             val verifiedStreams = com.euthopiar.core.matcher.MatchScorer.filterAndRankStreams(streamHints, streams)
-                            android.util.Log.d("MovieHubStreaming", "Nuvio Scraper [${scraper.name}] delivered ${verifiedStreams.size} verified streams (raw: ${streams.size})")
+                                .filterNot { com.euthopiar.core.provider.StreamingSourceManager.isSignedUrlExpired(it.playableDirectUrl) }
+                            com.euthopiar.core.provider.StreamingSourceManager.getInstance()
+                                .recordRequestOutcome(addonId, duration, true)
+                            android.util.Log.d("MovieHubStreaming", "Nuvio Scraper [${scraper.name}] delivered ${verifiedStreams.size} verified streams (raw: ${streams.size}) in ${duration}ms")
 
                             updateGroupResult(addonId, verifiedStreams, null)
                         } catch (t: Throwable) {
                             if (t is kotlinx.coroutines.CancellationException) throw t
+                            val duration = System.currentTimeMillis() - startNuvioTime
+                            val errMsg = t.localizedMessage ?: "Failed to resolve Nuvio streams"
+                            com.euthopiar.core.provider.StreamingSourceManager.getInstance()
+                                .recordRequestOutcome(addonId, duration, false, errMsg)
+                            runCatching { onSourceFailure?.invoke(addonId, scraper.name, contentKey, errMsg, null) }
                             android.util.Log.e("MovieHubStreaming", "Nuvio Scraper [${scraper.name}] failed: ${t.localizedMessage}", t)
-                            updateGroupResult(addonId, emptyList(), t.localizedMessage ?: "Failed to resolve Nuvio streams")
+                            updateGroupResult(addonId, emptyList(), errMsg)
                         }
                     }
                 }
@@ -769,6 +831,7 @@ object StreamsRepository {
 
                             if (response == null) {
                                 com.euthopiar.core.provider.StreamingSourceManager.getInstance().recordRequestOutcome(addonId, duration, false, "Request timed out (8s)")
+                                runCatching { onSourceFailure?.invoke(addonId, addon.displayTitle, contentKey, "Timed out (8s)", url) }
                                 updateGroupResult(addonId, emptyList(), "Request timed out")
                                 return@launch
                             }
@@ -780,6 +843,9 @@ object StreamsRepository {
                                 isSuccess,
                                 if (!isSuccess) "HTTP ${response.status}" else null
                             )
+                            if (!isSuccess) {
+                                runCatching { onSourceFailure?.invoke(addonId, addon.displayTitle, contentKey, "HTTP ${response.status}", url) }
+                            }
 
                             android.util.Log.d(
                                 "MovieHubStreaming",
@@ -851,9 +917,11 @@ object StreamsRepository {
                         } catch (t: Throwable) {
                             if (t is kotlinx.coroutines.CancellationException) throw t
                             val duration = System.currentTimeMillis() - startNativeTime
-                            com.euthopiar.core.provider.StreamingSourceManager.getInstance().recordRequestOutcome(nativeId, duration, false, t.localizedMessage)
+                            val errMsg = t.localizedMessage ?: "Provider query failed"
+                            com.euthopiar.core.provider.StreamingSourceManager.getInstance().recordRequestOutcome(nativeId, duration, false, errMsg)
+                            runCatching { onSourceFailure?.invoke(nativeId, provider.name, contentKey, errMsg, null) }
                             android.util.Log.e("MovieHubStreaming", "Native provider [${provider.name}] failed: ${t.localizedMessage}", t)
-                            updateGroupResult(nativeId, emptyList(), t.localizedMessage ?: "Provider query failed")
+                            updateGroupResult(nativeId, emptyList(), errMsg)
                         }
                     }
                 }

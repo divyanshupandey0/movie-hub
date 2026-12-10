@@ -39,7 +39,9 @@
     "enable_playlists": true,
     "enable_hindi_audio_auto_select": true,
     "enable_promotional_banners": true,
-    "enable_announcements": true
+    "enable_announcements": true,
+    "enable_bottom_banner_ads": true,
+    "enable_production_banner_ads": true
   },
   "ui_text": {
     "home_top_ten_title": "Top 10 Today",

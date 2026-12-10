@@ -114,11 +114,13 @@ class FirebaseAuthManager private constructor(
                 supabaseManager.authenticateFromGoogleToken(idToken, rawNonce, firebaseUser)
             } catch (se: Exception) {
                 Log.w(TAG, "Supabase bridge sync warning: ${se.message}")
+                runCatching { onAuthFailure?.invoke("SupabaseAuthBridge", "BRIDGE_ERROR", se.message ?: se::class.java.simpleName) }
             }
 
             Result.success(firebaseUser)
         } catch (e: Exception) {
             Log.e(TAG, "Firebase Google sign-in failed", e)
+            runCatching { onAuthFailure?.invoke("FirebaseGoogleSignIn", e::class.java.simpleName, e.message ?: "Google Sign-In failed") }
             Result.failure(e)
         } finally {
             _isSigningIn.value = false
@@ -173,6 +175,9 @@ class FirebaseAuthManager private constructor(
 
     companion object {
         private const val TAG = "FirebaseAuthManager"
+
+        @Volatile
+        var onAuthFailure: ((stage: String, errorCode: String, details: String) -> Unit)? = null
 
         @Volatile
         private var instance: FirebaseAuthManager? = null

@@ -23,6 +23,29 @@ class SupabaseRestClient(
 ) {
     private val httpClient: OkHttpClient = baseClient.newBuilder()
         .authenticator(tokenAuthenticator)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            try {
+                val response = chain.proceed(request)
+                if (!response.isSuccessful && (response.code >= 500 || response.code == 401 || response.code == 403)) {
+                    val path = request.url.encodedPath
+                    if (!path.contains("telegram-error-report")) {
+                        runCatching {
+                            onBackendError?.invoke(path, response.code, "${request.method} $path -> HTTP ${response.code}")
+                        }
+                    }
+                }
+                response
+            } catch (e: IOException) {
+                val path = request.url.encodedPath
+                if (!path.contains("telegram-error-report")) {
+                    runCatching {
+                        onBackendError?.invoke(path, 0, "${request.method} $path failed: ${e.message ?: e::class.java.simpleName}")
+                    }
+                }
+                throw e
+            }
+        }
         .build()
 
     private val json = Json {
@@ -571,5 +594,10 @@ class SupabaseRestClient(
             android.util.Log.e("SupabaseRestClient", "Pull addons exception", e)
             Result.failure(e)
         }
+    }
+
+    companion object {
+        @Volatile
+        var onBackendError: ((operation: String, statusCode: Int, details: String) -> Unit)? = null
     }
 }

@@ -128,6 +128,25 @@ class StreamingSourceManager private constructor() {
         }
     }
 
+    fun recordSuccess(providerId: String, durationMs: Long) {
+        recordRequestOutcome(providerId = providerId, durationMs = durationMs, isSuccess = true, errorMessage = null)
+    }
+
+    fun recordFailure(providerId: String, durationMs: Long, reason: String) {
+        recordRequestOutcome(providerId = providerId, durationMs = durationMs, isSuccess = false, errorMessage = reason)
+    }
+
+    fun getHealthSnapshot(): Map<String, ProviderStats> {
+        val snapshot = LinkedHashMap<String, ProviderStats>()
+        providers.forEach { provider ->
+            snapshot[provider.id] = getProviderStats(provider.id)
+        }
+        statsMap.forEach { (id, stats) ->
+            snapshot.putIfAbsent(id, stats)
+        }
+        return snapshot
+    }
+
     fun getProviderStats(providerId: String): ProviderStats {
         return statsMap[providerId] ?: run {
             val provider = providers.find { it.id == providerId }
@@ -214,23 +233,53 @@ class StreamingSourceManager private constructor() {
     }
 
     /**
-     * Selects the highest quality, most reliable stream for immediate playback.
-     * Strictly requires a verified match score >= 0.60 to prevent wrong movie/episode playback.
-     * Returns null if no verified stream exists.
+     * Selects the highest priority, healthy, and most reliable stream for immediate playback.
+     * - Strictly requires a verified match score >= 0.60 and non-expired signed URLs.
+     * - Excludes 4K/2160p/1440p/2K/HDR/Dolby Vision from automatic selection (max 1080p).
+     * - Prioritizes verified Hindi audio > verified multi-audio with Hindi > original language,
+     *   then provider health/responsiveness, then 1080p > 720p > 480p.
      */
     fun selectBestStream(streams: List<StreamItem>): StreamItem? {
         val eligible = streams.filter { stream ->
-            stream.playableDirectUrl != null && stream.matchScore >= 0.60
+            val url = stream.playableDirectUrl
+            url != null &&
+                !isSignedUrlExpired(url) &&
+                stream.matchScore >= 0.60 &&
+                isAutoSelectQualityEligible(stream)
         }
         if (eligible.isEmpty()) return null
 
         return eligible.maxWithOrNull(
             compareBy<StreamItem> { stream ->
-                when (stream.quality) {
-                    "2160p", "4K" -> 100
-                    "1080p", "FHD" -> 90
-                    "720p", "HD" -> 80
-                    "480p", "SD" -> 60
+                val verified = stream.verifiedAudioLanguages.map { it.lowercase() }
+                val declared = stream.audioLanguages.map { it.lowercase() }
+                val hasVerifiedHindi = verified.any { it == "hi" || it == "hin" || it.contains("hindi") }
+                val hasDeclaredHindi = declared.any { it == "hi" || it == "hin" || it.contains("hindi") }
+                when {
+                    hasVerifiedHindi && verified.size == 1 -> 30
+                    hasVerifiedHindi -> 20
+                    hasDeclaredHindi -> 5
+                    else -> 0
+                }
+            }.thenBy { stream ->
+                val stats = statsMap[stream.addonId] ?: statsMap[stream.addonId.substringAfter(':')]
+                if (stats == null) {
+                    0
+                } else {
+                    val statusScore = when (stats.health.status) {
+                        ProviderStatus.ACTIVE, ProviderStatus.PLAYBACK_SUPPORTED -> 2
+                        ProviderStatus.DEGRADED, ProviderStatus.PROVIDER_ERROR -> -2
+                        ProviderStatus.OFFLINE, ProviderStatus.PROVIDER_BLOCKED, ProviderStatus.AUTHORIZATION_REQUIRED -> -5
+                        else -> 0
+                    }
+                    val ratePenalty = if (stats.totalRequests >= 3 && stats.successfulRequests * 100 / stats.totalRequests < 40) -2 else 0
+                    statusScore + ratePenalty
+                }
+            }.thenBy { stream ->
+                when (stream.quality?.uppercase()) {
+                    "1080P", "FHD" -> 90
+                    "720P", "HD" -> 80
+                    "480P", "SD" -> 60
                     else -> 50
                 }
             }.thenBy { stream ->
@@ -241,6 +290,10 @@ class StreamingSourceManager private constructor() {
                     StreamContainer.WEBM -> 12
                     else -> 10
                 }
+            }.thenBy { stream ->
+                val stats = statsMap[stream.addonId] ?: statsMap[stream.addonId.substringAfter(':')]
+                val avgLatency = stats?.averageResponseTimeMs ?: 2000L
+                -avgLatency.coerceIn(0L, 20_000L)
             }.thenBy { stream ->
                 stream.matchScore
             }
@@ -256,6 +309,59 @@ class StreamingSourceManager private constructor() {
     }
 
     companion object {
+        private val EXCLUDED_4K_HDR_REGEX = Regex("""(?i)\b(?:4k|uhd|2160p?|1440p?|2k|hdr10\+?|hdr|dolby[\s._-]*vision|dovi|dv)\b""")
+        private val SIGNED_EXP_PARAM_REGEX = Regex("""(?i)(?:^|[?&])(exp|expires|expire|e)=([0-9]{10,13})(?:&|$)""")
+        private val AMZ_DATE_REGEX = Regex("""(?i)(?:^|[?&])x-amz-date=([0-9]{8}T[0-9]{6}Z)(?:&|$)""")
+        private val AMZ_EXPIRES_REGEX = Regex("""(?i)(?:^|[?&])x-amz-expires=([0-9]{1,7})(?:&|$)""")
+
+        fun isAutoSelectQualityEligible(stream: StreamItem): Boolean {
+            val text = listOfNotNull(stream.quality, stream.name, stream.title, stream.filename, stream.description)
+                .joinToString(" ")
+            return !EXCLUDED_4K_HDR_REGEX.containsMatchIn(text)
+        }
+
+        fun isSignedUrlExpired(
+            url: String?,
+            nowMs: Long = System.currentTimeMillis(),
+            leewaySeconds: Long = 30L
+        ): Boolean {
+            if (url.isNullOrBlank()) return false
+            val nowSec = nowMs / 1000L
+
+            AMZ_DATE_REGEX.find(url)?.let { dateMatch ->
+                AMZ_EXPIRES_REGEX.find(url)?.let { expMatch ->
+                    val rawDate = dateMatch.groupValues[1]
+                    val expSec = expMatch.groupValues[1].toLongOrNull()
+                    if (expSec != null) {
+                        val signedSec = parseBasicIsoUtcSeconds(rawDate)
+                        if (signedSec != null && signedSec + expSec <= nowSec + leewaySeconds) {
+                            return true
+                        }
+                    }
+                }
+            }
+
+            SIGNED_EXP_PARAM_REGEX.findAll(url).forEach { match ->
+                val rawVal = match.groupValues[2].toLongOrNull() ?: return@forEach
+                val expSec = if (rawVal >= 1_000_000_000_000L) rawVal / 1000L else rawVal
+                if (expSec in 1_000_000_000L..(nowSec + leewaySeconds)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun parseBasicIsoUtcSeconds(isoBasic: String): Long? {
+            return try {
+                val fmt = java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                fmt.parse(isoBasic)?.time?.div(1000L)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         @Volatile
         private var instance: StreamingSourceManager? = null
 

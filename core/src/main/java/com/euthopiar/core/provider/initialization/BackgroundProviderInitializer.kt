@@ -66,7 +66,7 @@ class BackgroundProviderInitializer private constructor() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val providerStates = ConcurrentHashMap<String, ProviderStateInfo>()
     private val initLocks = ConcurrentHashMap<String, Job>()
-    private val concurrencySemaphore = Semaphore(permits = 4)
+    private val concurrencySemaphore = Semaphore(permits = 12)
 
     private val _isGlobalReady = MutableStateFlow(false)
     val isGlobalReady: StateFlow<Boolean> = _isGlobalReady.asStateFlow()
@@ -81,7 +81,7 @@ class BackgroundProviderInitializer private constructor() {
         private const val TAG = "BackgroundProviderInit"
         private const val SUCCESS_CACHE_TTL_MS = 15 * 60 * 1000L // 15 mins
         private const val FAILURE_CACHE_TTL_MS = 2 * 60 * 1000L  // 2 mins
-        private const val HEALTH_CHECK_TIMEOUT_MS = 5000L       // 5s per provider
+        private const val HEALTH_CHECK_TIMEOUT_MS = 3500L       // 3.5s per provider
 
         @Volatile
         private var instance: BackgroundProviderInitializer? = null
@@ -199,8 +199,22 @@ class BackgroundProviderInitializer private constructor() {
             }
         }
 
-        // Wait for all to complete in background
-        jobs.forEach { it.join() }
+        // Wait for all to complete in background, bounded so slow/hanging sockets never stall startup
+        withTimeoutOrNull(12_000L) {
+            jobs.forEach { it.join() }
+        }
+        providerStates.entries.forEach { (id, info) ->
+            if (info.state == ProviderLifecycleState.INITIALIZING || info.state == ProviderLifecycleState.NOT_INITIALIZED) {
+                updateProviderState(
+                    id = id,
+                    name = info.name,
+                    state = ProviderLifecycleState.UNAVAILABLE,
+                    latencyMs = 12_000L,
+                    timestamp = System.currentTimeMillis(),
+                    errorMessage = "Initialization timed out"
+                )
+            }
+        }
 
         val readyCount = providerStates.values.count { it.state == ProviderLifecycleState.READY }
         _isGlobalReady.value = readyCount > 0

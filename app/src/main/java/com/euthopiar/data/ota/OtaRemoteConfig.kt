@@ -99,7 +99,9 @@ data class OtaRemoteConfig(
                 "enable_playlists" to true,
                 "enable_hindi_audio_auto_select" to true,
                 "enable_promotional_banners" to true,
-                "enable_announcements" to true
+                "enable_announcements" to true,
+                "enable_bottom_banner_ads" to true,
+                "enable_production_banner_ads" to true
             ),
             uiText = mapOf(
                 "home_top_ten_title" to "Top 10 Today",

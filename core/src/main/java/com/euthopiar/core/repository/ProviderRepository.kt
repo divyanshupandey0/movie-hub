@@ -31,9 +31,9 @@ open class ProviderRepository(
      * Fetches the home catalog rows. Fetches canonical TMDB core rows first (Trending, Popular),
      * then dynamically fetches and appends enabled Stremio addon catalog rails.
      */
-    suspend fun getHomeCatalog(): List<CatalogRow> = withContext(Dispatchers.IO) {
+    suspend fun getHomeCatalog(forceRefresh: Boolean = false): List<CatalogRow> = withContext(Dispatchers.IO) {
         val tmdbRows = try {
-            TmdbBridge.fetchHomeCatalog(DohDns.metadataClient)
+            TmdbBridge.fetchHomeCatalog(DohDns.metadataClient, forceRefresh = forceRefresh)
         } catch (_: Exception) {
             emptyList<CatalogRow>()
         }
@@ -51,12 +51,18 @@ open class ProviderRepository(
      * Progressively loads batches of extra catalog rails for smooth infinite-scrolling.
      * Supports both progressive TMDB genres and Stremio catalog pagination.
      */
-    suspend fun getProgressiveHomeRails(offset: Int, limit: Int = 4): List<CatalogRow> = withContext(Dispatchers.IO) {
-        if (TmdbBridge.activeRegionPreset != com.euthopiar.core.model.ContentRegionPreset.GLOBAL) {
-            return@withContext emptyList()
-        }
+    suspend fun getProgressiveHomeRails(
+        offset: Int,
+        limit: Int = 4,
+        forceRefresh: Boolean = false
+    ): List<CatalogRow> = withContext(Dispatchers.IO) {
         val tmdbRails = try {
-            TmdbBridge.fetchProgressiveRails(DohDns.metadataClient, offset, limit)
+            TmdbBridge.fetchProgressiveRails(
+                client = DohDns.metadataClient,
+                offset = offset,
+                limit = limit,
+                forceRefresh = forceRefresh
+            )
         } catch (_: Exception) {
             emptyList<CatalogRow>()
         }
@@ -65,7 +71,7 @@ open class ProviderRepository(
             tmdbRails
         } else {
             // Load subsequent Stremio catalog rails if TMDB rails have been exhausted
-            val stremioOffset = 6 + (offset - 38).coerceAtLeast(0)
+            val stremioOffset = 6 + (offset - TmdbBridge.PROGRESSIVE_RAIL_DEFINITIONS.size).coerceAtLeast(0)
             fetchStremioCatalogRails(offset = stremioOffset, limit = limit)
         }
     }
@@ -197,10 +203,18 @@ open class ProviderRepository(
                 addAll(tmdbDeferred.await())
             }
 
-            val seen = mutableSetOf<String>()
+            val seenIds = mutableSetOf<String>()
+            val seenTitles = mutableSetOf<String>()
             allResults.filter { item ->
-                val key = "${item.type}:${item.id.lowercase().trim()}"
-                seen.add(key)
+                val cleanId = item.id.lowercase().trim()
+                    .removePrefix("tmdb:").removePrefix("tmdb/")
+                    .removePrefix("movie_").removePrefix("tv_")
+                val idKey = "${item.type}:$cleanId"
+                val normTitle = item.title.lowercase().filter { it.isLetterOrDigit() }
+                val titleKey = "${item.type}:$normTitle:${item.year ?: ""}"
+                val uniqueId = seenIds.add(idKey)
+                val uniqueTitle = normTitle.isBlank() || seenTitles.add(titleKey)
+                uniqueId && uniqueTitle
             }
         }
     }
@@ -488,7 +502,10 @@ open class ProviderRepository(
                     rottenTomatoesRating = enriched.rottenTomatoesRating,
                     recommendations = enriched.recommendations,
                     trailerUrl = enriched.trailerUrl,
-                    directors = enriched.directors
+                    directors = enriched.directors,
+                    releaseDate = enriched.releaseDate,
+                    releaseStatus = enriched.releaseStatus,
+                    watchProviders = enriched.watchProviders
                 )
             } else {
                 return@withContext MediaDetail(

@@ -32,15 +32,21 @@ class TopTenRepository(
     fun observeTopTen(
         type: MediaType,
         language: String = "en-US",
-        preset: ContentRegionPreset = TmdbBridge.activeRegionPreset
+        preset: ContentRegionPreset = TmdbBridge.activeRegionPreset,
+        forceRefresh: Boolean = false
     ): Flow<List<MediaItem>> = channelFlow {
+        val today = TmdbBridge.todayForPreset(preset)
         val cacheKey = "${type.name.lowercase()}_day_${language.lowercase()}_${preset.id}"
 
-        // 1. Emit cached data immediately from Room if available
-        val cached = dao.getByKey(cacheKey)
+        // 1. Emit cached data immediately from Room if valid and not forced to refresh
+        val cached = if (!forceRefresh) dao.getByKey(cacheKey) else null
         if (cached != null) {
             try {
                 val cachedItems = json.decodeFromString<List<MediaItem>>(cached.itemsJson)
+                    .filterNot { item ->
+                        item.releaseStatus == com.euthopiar.core.model.ReleaseStatus.UPCOMING ||
+                            TmdbBridge.isStrictlyUpcomingDate(item.releaseDate, today)
+                    }
                 if (cachedItems.isNotEmpty()) {
                     send(cachedItems)
                 }
@@ -49,14 +55,19 @@ class TopTenRepository(
 
         // 2. Stale-while-revalidate check
         val now = System.currentTimeMillis()
-        val isStale = cached == null || (now - cached.fetchedAtEpochMs > cacheTtlMs)
+        val isStale = forceRefresh || cached == null || (now - cached.fetchedAtEpochMs > cacheTtlMs)
 
         if (isStale) {
             refreshMutex.withLock {
                 // Double check cache timestamp inside mutex
-                val latestCached = dao.getByKey(cacheKey)
-                if (latestCached == null || (System.currentTimeMillis() - latestCached.fetchedAtEpochMs > cacheTtlMs)) {
-                    val freshItems = TmdbBridge.fetchTrendingTopTen(type, language, preset)
+                val latestCached = if (!forceRefresh) dao.getByKey(cacheKey) else null
+                if (forceRefresh || latestCached == null || (System.currentTimeMillis() - latestCached.fetchedAtEpochMs > cacheTtlMs)) {
+                    val freshItems = TmdbBridge.fetchTrendingTopTen(
+                        type = type,
+                        language = language,
+                        preset = preset,
+                        forceRefresh = forceRefresh
+                    )
                     if (freshItems.isNotEmpty()) {
                         val entity = TopTenEntity(
                             cacheKey = cacheKey,

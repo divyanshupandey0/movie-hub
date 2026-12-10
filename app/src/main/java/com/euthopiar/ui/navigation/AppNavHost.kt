@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
@@ -60,6 +61,8 @@ import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 
 val LocalNavbarVisible = compositionLocalOf { mutableStateOf(true) }
+val LocalBannerAdSuppressed = compositionLocalOf { mutableStateOf(false) }
+val LocalBottomBannerReserved = compositionLocalOf { false }
 
 private var lastNavigationEventTime = -100000L
 private const val NAVIGATION_DEBOUNCE_MS = 500L
@@ -247,6 +250,7 @@ fun ObserveScrollForNavbar(gridState: androidx.compose.foundation.lazy.grid.Lazy
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppNavHost(
     navController: NavHostController = rememberNavController(),
@@ -258,6 +262,7 @@ fun AppNavHost(
     val isFullscreen = currentRoute.startsWith("details") || currentRoute.startsWith("player") || currentRoute.startsWith("sources") || currentRoute.startsWith("plugin_manager") || currentRoute.startsWith("settings/")
 
     val navbarVisible = remember { mutableStateOf(true) }
+    val bannerAdSuppressed = remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val preferencesRepository = remember { com.euthopiar.data.preferences.PreferencesRepository.getInstance(context) }
@@ -266,7 +271,32 @@ fun AppNavHost(
     val firstRunCompleted by preferencesRepository.firstRunCompleted.collectAsState(initial = null)
     val isAmoledMode by preferencesRepository.amoledMode.collectAsState(initial = true)
 
+    val adManager = remember(context) { com.euthopiar.ads.MovieHubAdManager.getInstance(context) }
+    val isAdSdkInitialized by adManager.isSdkInitialized.collectAsState()
+    val otaManager = remember(context) { com.euthopiar.data.ota.OtaConfigManager.getInstance(context) }
+    val resolvedBannerConfig by remember(adManager, otaManager) {
+        adManager.observeResolvedBannerConfig(otaManager.config)
+    }.collectAsState()
+    val isInPipMode by com.euthopiar.ui.player.PipController.isInPipMode.collectAsState()
+    val walkthroughStep by WalkthroughCoordinator.instance.currentStep.collectAsState()
+    val isWalkthroughActive = walkthroughStep != com.euthopiar.ui.walkthrough.WalkthroughStep.NONE
+    val isImeVisible = WindowInsets.isImeVisible
+
+    val isRouteAndConfigEligible = com.euthopiar.ads.MovieHubAdConfig.isRouteEligibleForBannerAd(currentRoute) &&
+        resolvedBannerConfig.adsEnabled &&
+        !resolvedBannerConfig.adUnitId.isNullOrBlank()
+    val shouldHideBannerTemporarily = isInPipMode || isImeVisible || isWalkthroughActive || bannerAdSuppressed.value
+    var bannerLoadedHeight by remember { mutableStateOf(0.dp) }
+    LaunchedEffect(isRouteAndConfigEligible) {
+        if (!isRouteAndConfigEligible) {
+            bannerLoadedHeight = 0.dp
+        }
+    }
+    val isBannerVisibleInLayout = isRouteAndConfigEligible && !shouldHideBannerTemporarily && bannerLoadedHeight > 0.dp
+
     val windowDimensions = com.euthopiar.ui.theme.rememberWindowDimensions()
+    val showBottomNavOnPhone = windowDimensions.isPhone && !isFullscreen
+    val isBottomNavDockedBelowBanner = showBottomNavOnPhone && isBannerVisibleInLayout
 
     val snackbarHostState = remember { AppSnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -279,6 +309,8 @@ fun AppNavHost(
 
     CompositionLocalProvider(
         LocalNavbarVisible provides navbarVisible,
+        LocalBannerAdSuppressed provides bannerAdSuppressed,
+        LocalBottomBannerReserved provides isBottomNavDockedBelowBanner,
         LocalNavbarHazeState provides navbarHazeState,
         com.euthopiar.ui.components.LocalCardScaleMode provides cardScaleMode,
         LocalSnackbarController provides snackbarController,
@@ -406,6 +438,30 @@ fun AppNavHost(
             }
         }
 
+        val handleTabSelected: (NavTab) -> Unit = { tab ->
+            if (tab == NavTab.HOME) {
+                navController.popBackStack(NavTab.HOME.route, inclusive = false)
+            } else {
+                navController.navigate(tab.route) {
+                    popUpTo(navController.graph.startDestinationId) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        }
+        val handleTabReselected: (NavTab) -> Unit = { tab ->
+            val currentDest = navController.currentDestination?.route
+            if (currentDest != null && currentDest != tab.route) {
+                navController.popBackStack(tab.route, inclusive = false)
+            } else {
+                coroutineScope.launch {
+                    tabReselectionEvents.emit(tab)
+                }
+            }
+        }
+
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -429,37 +485,30 @@ fun AppNavHost(
                         if (showNavRail) {
                             AdaptiveNavigationRail(
                                 currentRoute = currentRoute,
-                                onTabSelected = { tab ->
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.startDestinationId) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                onTabReselected = { tab ->
-                                    val currentDest = navController.currentDestination?.route
-                                    if (currentDest != null && currentDest != tab.route) {
-                                        navController.popBackStack(tab.route, inclusive = false)
-                                    } else {
-                                        coroutineScope.launch {
-                                            tabReselectionEvents.emit(tab)
-                                        }
-                                    }
-                                }
+                                onTabSelected = handleTabSelected,
+                                onTabReselected = handleTabReselected
                             )
                         }
 
-                    NavHost(
-                        navController = navController,
-                        startDestination = NavTab.HOME.route,
-                        modifier = Modifier.fillMaxSize(),
-                        enterTransition = { fadeIn(animationSpec = tween(150)) },
-                        exitTransition = { fadeOut(animationSpec = tween(150)) },
-                        popEnterTransition = { fadeIn(animationSpec = tween(150)) },
-                        popExitTransition = { fadeOut(animationSpec = tween(150)) }
-                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) {
+                                NavHost(
+                                    navController = navController,
+                                    startDestination = NavTab.HOME.route,
+                                    modifier = Modifier.fillMaxSize(),
+                                    enterTransition = { fadeIn(animationSpec = tween(150)) },
+                                    exitTransition = { fadeOut(animationSpec = tween(150)) },
+                                    popEnterTransition = { fadeIn(animationSpec = tween(150)) },
+                                    popExitTransition = { fadeOut(animationSpec = tween(150)) }
+                                ) {
             composable(NavTab.HOME.route) {
                 HomeScreen(
                     registry = registry,
@@ -1569,56 +1618,81 @@ fun AppNavHost(
                 )
             }
         }
-    }
 
-            if (showBottomNav) {
-                FloatingNavbar(
-                    currentRoute = currentRoute,
-                    style = navbarStyle,
-                    onTabSelected = { tab ->
-                        if (tab == NavTab.HOME) {
-                            navController.popBackStack(NavTab.HOME.route, inclusive = false)
-                        } else {
-                            navController.navigate(tab.route) {
-                                popUpTo(navController.graph.startDestinationId) {
-                                    saveState = true
+                                if (showBottomNav && !isBottomNavDockedBelowBanner) {
+                                    FloatingNavbar(
+                                        currentRoute = currentRoute,
+                                        style = navbarStyle,
+                                        onTabSelected = handleTabSelected,
+                                        onTabReselected = handleTabReselected,
+                                        isVisible = navbarVisible.value,
+                                        modifier = Modifier.align(Alignment.BottomCenter)
+                                    )
                                 }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
-                    },
-                    onTabReselected = { tab ->
-                        val currentDest = navController.currentDestination?.route
-                        if (currentDest != null && currentDest != tab.route) {
-                            navController.popBackStack(tab.route, inclusive = false)
-                        } else {
-                            coroutineScope.launch {
-                                tabReselectionEvents.emit(tab)
-                            }
-                        }
-                    },
-                    isVisible = navbarVisible.value,
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                )
-            }
 
-            val targetSnackbarPadding = if (showBottomNav && navbarVisible.value) 94.dp else Dimens.spacing16
-            val snackbarBottomPadding by animateDpAsState(
-                targetValue = targetSnackbarPadding,
-                animationSpec = if (reduceMotion) {
-                    snap()
-                } else if (targetSnackbarPadding > Dimens.spacing16) {
-                    tween(durationMillis = 220, easing = AppleDecelCurve)
-                } else {
-                    tween(durationMillis = 140, easing = HudExitEasing)
-                },
-                label = "snackbarBottomPadding"
-            )
-            AppSnackbarHost(
-                hostState = snackbarHostState,
-                bottomPadding = snackbarBottomPadding
-            )
+                                val targetSnackbarPadding = if (showBottomNav && !isBottomNavDockedBelowBanner && navbarVisible.value) {
+                                    94.dp
+                                } else {
+                                    Dimens.spacing16
+                                }
+                                val snackbarBottomPadding by animateDpAsState(
+                                    targetValue = targetSnackbarPadding,
+                                    animationSpec = if (reduceMotion) {
+                                        snap()
+                                    } else if (targetSnackbarPadding > Dimens.spacing16) {
+                                        tween(durationMillis = 220, easing = AppleDecelCurve)
+                                    } else {
+                                        tween(durationMillis = 140, easing = HudExitEasing)
+                                    },
+                                    label = "snackbarBottomPadding"
+                                )
+                                AppSnackbarHost(
+                                    hostState = snackbarHostState,
+                                    bottomPadding = snackbarBottomPadding
+                                )
+                            }
+
+                            val activeBannerAdUnitId = resolvedBannerConfig.adUnitId
+                            if (isRouteAndConfigEligible && activeBannerAdUnitId != null) {
+                                com.euthopiar.ui.components.BottomBannerAd(
+                                    adUnitId = activeBannerAdUnitId,
+                                    isSdkInitialized = isAdSdkInitialized,
+                                    isVisuallyHidden = shouldHideBannerTemporarily,
+                                    isAmoled = isAmoledMode,
+                                    onLoadedHeightChanged = { measuredHeight ->
+                                        bannerLoadedHeight = measuredHeight
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (!showBottomNav && isBannerVisibleInLayout) {
+                                                Modifier.navigationBarsPadding()
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                )
+                            }
+
+                            if (isBottomNavDockedBelowBanner) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isAmoledMode) Color.Black else Color(0xFF070709)),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    FloatingNavbar(
+                                        currentRoute = currentRoute,
+                                        style = navbarStyle,
+                                        onTabSelected = handleTabSelected,
+                                        onTabReselected = handleTabReselected,
+                                        isVisible = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+    }
 
             SpotlightWalkthroughOverlay(
                 coordinator = WalkthroughCoordinator.instance,

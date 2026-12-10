@@ -16,7 +16,14 @@ object SequentialStreamManager {
     @Volatile
     private var activeSession: SequentialStreamSession? = null
 
-    private val pinnedUrls = ConcurrentHashMap<String, String>()
+    private data class PinnedRedirectEntry(
+        val resolvedUrl: String,
+        val pinnedAtMs: Long = System.currentTimeMillis()
+    )
+
+    private const val PINNED_URL_TTL_MS = 10 * 60 * 1000L
+    private const val MAX_PINNED_URLS = 64
+    private val pinnedUrls = ConcurrentHashMap<String, PinnedRedirectEntry>()
 
     /**
      * Automatically recognizes any remote http/https progressive stream as a cloud progressive stream,
@@ -112,7 +119,14 @@ object SequentialStreamManager {
      */
     fun pinResolvedUrl(originalUrl: String, resolvedUrl: String) {
         if (originalUrl.isNotBlank() && resolvedUrl.isNotBlank() && originalUrl != resolvedUrl) {
-            pinnedUrls[originalUrl] = resolvedUrl
+            if (pinnedUrls.size >= MAX_PINNED_URLS) {
+                val now = System.currentTimeMillis()
+                pinnedUrls.entries.removeIf { (_, v) -> now - v.pinnedAtMs > PINNED_URL_TTL_MS }
+                if (pinnedUrls.size >= MAX_PINNED_URLS) {
+                    pinnedUrls.clear()
+                }
+            }
+            pinnedUrls[originalUrl] = PinnedRedirectEntry(resolvedUrl = resolvedUrl)
             val session = activeSession
             if (session != null && session.url == originalUrl) {
                 session.resolvedUrl = resolvedUrl
@@ -120,7 +134,16 @@ object SequentialStreamManager {
         }
     }
 
-    fun getPinnedUrl(originalUrl: String): String? = pinnedUrls[originalUrl]
+    fun getPinnedUrl(originalUrl: String): String? {
+        val entry = pinnedUrls[originalUrl] ?: return null
+        val isExpired = (System.currentTimeMillis() - entry.pinnedAtMs) > PINNED_URL_TTL_MS ||
+            com.euthopiar.core.provider.StreamingSourceManager.isSignedUrlExpired(entry.resolvedUrl)
+        if (isExpired) {
+            pinnedUrls.remove(originalUrl)
+            return null
+        }
+        return entry.resolvedUrl
+    }
 
     fun clearPinnedUrls() {
         pinnedUrls.clear()

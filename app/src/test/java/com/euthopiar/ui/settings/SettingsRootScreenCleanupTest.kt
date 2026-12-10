@@ -87,8 +87,8 @@ class SettingsRootScreenCleanupTest {
         composeTestRule.onNodeWithText("Application Updates").assertIsDisplayed()
         scrollable.performScrollToNode(hasText("About MOVIE HUB"))
         composeTestRule.onNodeWithText("About MOVIE HUB").assertIsDisplayed()
-        scrollable.performScrollToNode(hasText("MOVIE HUB v2.0.9 (Production)"))
-        composeTestRule.onNodeWithText("MOVIE HUB v2.0.9 (Production)").assertIsDisplayed()
+        scrollable.performScrollToNode(hasText("MOVIE HUB v2.1.0 (Production)"))
+        composeTestRule.onNodeWithText("MOVIE HUB v2.1.0 (Production)").assertIsDisplayed()
 
         assertTrue(navigatedRoutes.contains(SettingsPage.Playback.route))
     }
@@ -162,8 +162,8 @@ class SettingsRootScreenCleanupTest {
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        assertEquals("2.0.9", pkgInfo.versionName)
+        assertEquals("2.1.0", pkgInfo.versionName)
         @Suppress("DEPRECATION")
-        assertEquals(122, pkgInfo.versionCode)
+        assertEquals(123, pkgInfo.versionCode)
     }
 }

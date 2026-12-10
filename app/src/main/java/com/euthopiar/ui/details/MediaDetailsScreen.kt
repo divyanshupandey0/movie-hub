@@ -593,6 +593,10 @@ fun MediaDetailsScreen(
                                     }
 
                                     ExpandableOverview(overview = detail.synopsis)
+                                    WatchProvidersAvailabilityCard(
+                                        watchProviders = detail.watchProviders,
+                                        modifier = Modifier.padding(top = Dimens.spacing12)
+                                    )
                                 }
 
                                 // Right Column: Prime Video Style Tabs
@@ -964,6 +968,10 @@ fun MediaDetailsScreen(
                                     }
 
                                     ExpandableOverview(overview = detail.synopsis)
+                                    WatchProvidersAvailabilityCard(
+                                        watchProviders = detail.watchProviders,
+                                        modifier = Modifier.padding(top = Dimens.spacing12)
+                                    )
                                     }
                                 }
 
@@ -2416,13 +2424,29 @@ private fun DetailsActionBlock(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Primary Play Pill (White pill)
-        val primaryLabel = if (isLiveTv) "Watch Live" else actionState.label
+        // Primary Play Pill (White pill) — never label Upcoming unreleased titles as playable
+        val isUpcoming = !isLiveTv && detail.releaseStatus == com.euthopiar.core.model.ReleaseStatus.UPCOMING
+        val primaryLabel = when {
+            isLiveTv -> "Watch Live"
+            isUpcoming -> detail.releaseDate?.takeIf { it.isNotBlank() }?.let { "Expected $it" } ?: "Upcoming"
+            else -> actionState.label
+        }
+        val primaryOnClick: () -> Unit = if (isUpcoming) {
+            {
+                onShowMessage(
+                    detail.releaseDate?.takeIf { it.isNotBlank() }?.let {
+                        "Not released yet \u2014 expected $it"
+                    } ?: "This title is upcoming and not yet released"
+                )
+            }
+        } else {
+            onPlay
+        }
         PrimaryButton(
             text = primaryLabel,
-            icon = LucideIcons.Play,
-            onClick = onPlay,
-            isFaded = !hasStreamEngine,
+            icon = if (isUpcoming) Icons.Outlined.Info else LucideIcons.Play,
+            onClick = primaryOnClick,
+            isFaded = !hasStreamEngine || isUpcoming,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(playFocusRequester)
@@ -2725,6 +2749,100 @@ private fun ExpandableOverview(overview: String?) {
                 modifier = Modifier
                     .pressable { expanded = !expanded }
                     .padding(vertical = Dimens.spacing4)
+            )
+        }
+    }
+}
+
+/**
+ * Regional TMDB Watch Providers availability card (official OTT / rental / buy listings).
+ * Opens the verified TMDB JustWatch regional link in external browser without unauthorized scraping.
+ */
+@Composable
+private fun WatchProvidersAvailabilityCard(
+    watchProviders: com.euthopiar.core.model.WatchProviderInfo?,
+    modifier: Modifier = Modifier
+) {
+    if (watchProviders == null || !watchProviders.hasAnyOptions) return
+    val context = LocalContext.current
+    val streamNames = remember(watchProviders) {
+        (watchProviders.flatrate + watchProviders.free + watchProviders.ads)
+            .distinctBy { it.providerId }
+            .take(4)
+            .map { it.providerName }
+    }
+    val rentBuyNames = remember(watchProviders) {
+        (watchProviders.rent + watchProviders.buy)
+            .distinctBy { it.providerId }
+            .take(4)
+            .map { it.providerName }
+    }
+    val link = watchProviders.link
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            .then(
+                if (!link.isNullOrBlank()) {
+                    Modifier.clickable {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    }
+                } else Modifier
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Where to Watch (${watchProviders.regionCode})",
+                style = TextStyle(
+                    fontFamily = AppFontFamily,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.92f)
+                )
+            )
+            if (!link.isNullOrBlank()) {
+                Icon(
+                    imageVector = Icons.Outlined.OpenInNew,
+                    contentDescription = "Open official watch providers guide",
+                    tint = Color.White.copy(alpha = 0.60f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        if (streamNames.isNotEmpty()) {
+            Text(
+                text = "Stream: ${streamNames.joinToString(", ")}",
+                style = TextStyle(
+                    fontFamily = AppFontFamily,
+                    fontSize = 11.5.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                    lineHeight = 16.sp
+                )
+            )
+        }
+        if (rentBuyNames.isNotEmpty()) {
+            Text(
+                text = "Rent / Buy: ${rentBuyNames.joinToString(", ")}",
+                style = TextStyle(
+                    fontFamily = AppFontFamily,
+                    fontSize = 11.5.sp,
+                    color = Color.White.copy(alpha = 0.56f),
+                    lineHeight = 16.sp
+                )
             )
         }
     }

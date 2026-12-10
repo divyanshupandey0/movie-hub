@@ -5,6 +5,7 @@ import com.euthopiar.core.BuildConfig
 import com.euthopiar.core.matcher.MatchScorer
 import com.euthopiar.core.model.*
 import com.euthopiar.core.network.DohDns
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -13,12 +14,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.CacheControl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -56,20 +61,62 @@ object TmdbBridge {
     private val seasonCache = ConcurrentHashMap<String, Map<Int, EpisodeDetail>>()
     @Volatile var activeRegionPreset: ContentRegionPreset = ContentRegionPreset.INDIA_ALL
     private val cachedHomeCatalog = ConcurrentHashMap<String, Pair<Long, List<CatalogRow>>>()
+    private val watchProvidersCache = ConcurrentHashMap<String, Pair<Long, WatchProviderInfo>>()
+    private val inFlightGetRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val nowPlayingMovieIds = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Optional telemetry hook for reporting TMDB API errors/rate limits to diagnostics without circular dependencies.
+     */
+    @Volatile var onTmdbFailure: ((errorCode: String, endpoint: String, details: String) -> Unit)? = null
+
+    private const val HOME_CATALOG_CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val WATCH_PROVIDERS_CACHE_TTL_MS = 60 * 60 * 1000L
+
+    fun todayForPreset(
+        preset: ContentRegionPreset = activeRegionPreset,
+        nowMillis: Long = System.currentTimeMillis()
+    ): LocalDate {
+        val zone = if (preset.isIndianRegion) ZoneId.of("Asia/Kolkata") else ZoneOffset.UTC
+        return java.time.Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    }
+
+    fun parseIsoLocalDate(releaseDateStr: String?): LocalDate? {
+        val raw = releaseDateStr?.trim() ?: return null
+        if (raw.length < 10) return null
+        return runCatching { LocalDate.parse(raw.take(10)) }.getOrNull()
+    }
+
+    /**
+     * Strictly checks whether a title is confirmed released on or before [today].
+     * Null, blank, or partial future-year dates return false for strict date-validated discovery rows.
+     */
+    fun isConfirmedReleasedDate(releaseDateStr: String?, today: LocalDate = todayForPreset()): Boolean {
+        val parsed = parseIsoLocalDate(releaseDateStr)
+        if (parsed != null) return !parsed.isAfter(today)
+        val raw = releaseDateStr?.trim().orEmpty()
+        val yearOnly = raw.take(4).toIntOrNull() ?: return false
+        return raw.length == 4 && yearOnly < today.year
+    }
+
+    fun isStrictlyUpcomingDate(releaseDateStr: String?, today: LocalDate = todayForPreset()): Boolean {
+        val parsed = parseIsoLocalDate(releaseDateStr)
+        if (parsed != null) return parsed.isAfter(today)
+        val raw = releaseDateStr?.trim().orEmpty()
+        val yearOnly = raw.take(4).toIntOrNull() ?: return false
+        return raw.length == 4 && yearOnly > today.year
+    }
 
     fun resolveReleaseStatus(
         id: String,
         isTv: Boolean,
         releaseDateStr: String?,
-        feedForcedStatus: ReleaseStatus? = null
+        feedForcedStatus: ReleaseStatus? = null,
+        today: LocalDate = todayForPreset(activeRegionPreset)
     ): ReleaseStatus? {
-        val parsedDate = releaseDateStr?.let { dateStr ->
-            runCatching { java.time.LocalDate.parse(dateStr) }.getOrNull()
-        }
-        val today = java.time.LocalDate.now()
+        val parsedDate = parseIsoLocalDate(releaseDateStr)
 
-        if (parsedDate != null && parsedDate.isAfter(today)) {
+        if (isStrictlyUpcomingDate(releaseDateStr, today)) {
             return ReleaseStatus.UPCOMING
         }
         if (feedForcedStatus == ReleaseStatus.UPCOMING) {
@@ -88,6 +135,62 @@ object TmdbBridge {
             }
         }
         return ReleaseStatus.RELEASED
+    }
+
+    /**
+     * Executes a single-flight deduplicated HTTP GET with rate-limit (429) backoff and optional force-network bypass.
+     */
+    private suspend fun executeSingleFlightGet(
+        client: OkHttpClient,
+        url: String,
+        forceNetwork: Boolean = false
+    ): String? {
+        val requestKey = if (forceNetwork) "FORCE::$url" else url
+        val existing = inFlightGetRequests[requestKey]
+        if (existing != null && existing.isActive) {
+            return runCatching { existing.await() }.getOrNull()
+        }
+
+        val deferred = CompletableDeferred<String?>()
+        val raced = inFlightGetRequests.putIfAbsent(requestKey, deferred)
+        if (raced != null && raced.isActive) {
+            return runCatching { raced.await() }.getOrNull()
+        }
+
+        return try {
+            var bodyResult: String? = null
+            for (attempt in 1..2) {
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .get()
+                if (forceNetwork) {
+                    reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        bodyResult = resp.body?.string()
+                    } else if (resp.code == 429 && attempt == 1) {
+                        val retrySec = resp.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 2L) ?: 1L
+                        onTmdbFailure?.invoke("HTTP_429", url.substringBefore('?'), "TMDB rate limited, retrying after ${retrySec}s")
+                        delay(retrySec * 1000L)
+                        return@use
+                    } else if (resp.code != 404) {
+                        onTmdbFailure?.invoke("HTTP_${resp.code}", url.substringBefore('?'), "TMDB HTTP ${resp.code}: ${resp.message}")
+                        return@use
+                    }
+                }
+                if (bodyResult != null) break
+            }
+            deferred.complete(bodyResult)
+            bodyResult
+        } catch (e: Exception) {
+            onTmdbFailure?.invoke("TMDB_NETWORK_ERROR", url.substringBefore('?'), e.message ?: e::class.java.simpleName)
+            deferred.complete(null)
+            null
+        } finally {
+            inFlightGetRequests.remove(requestKey, deferred)
+        }
     }
 
     data class EnrichedMetadata(
@@ -126,7 +229,10 @@ object TmdbBridge {
         val englishTitle: String? = null,
         val nativeTitle: String? = null,
         val animeSynonyms: List<String> = emptyList(),
-        val seasonSpecificTitles: Map<Int, List<String>> = emptyMap()
+        val seasonSpecificTitles: Map<Int, List<String>> = emptyMap(),
+        val releaseDate: String? = null,
+        val releaseStatus: ReleaseStatus? = null,
+        val watchProviders: WatchProviderInfo? = null
     ) {
         val isAnime: Boolean
             get() = genres.any { it.equals("Animation", ignoreCase = true) || it.equals("Anime", ignoreCase = true) } &&
@@ -231,7 +337,11 @@ object TmdbBridge {
             rawClean.substringBefore(':').substringBefore('/')
         }
         if (clean.isBlank()) return null
-        return logoCache[clean] ?: getCachedEnrichedDetails(rawId, isTv)?.logoUrl ?: getCachedEnrichedDetails(rawId, !isTv)?.logoUrl
+        val typeKey = "${if (isTv) "tv" else "movie"}:$clean"
+        return logoCache[typeKey]
+            ?: logoCache[clean]
+            ?: getCachedEnrichedDetails(rawId, isTv)?.logoUrl
+            ?: getCachedEnrichedDetails(rawId, !isTv)?.logoUrl
     }
 
     fun recordIdMapping(tmdbId: String, imdbId: String, isTv: Boolean) {
@@ -297,6 +407,8 @@ object TmdbBridge {
         enrichedCache.clear()
         seasonCache.clear()
         cachedHomeCatalog.clear()
+        watchProvidersCache.clear()
+        inFlightGetRequests.clear()
         imdbIdCache.clear()
         rawDetailsJsonCache.clear()
         rawExternalIdsJsonCache.clear()
@@ -312,8 +424,9 @@ object TmdbBridge {
         if (meta.originalLanguage != null) {
             root.put("original_language", meta.originalLanguage)
         }
-        if (meta.year != null) {
-            root.put(if (isTv) "first_air_date" else "release_date", "${meta.year}-01-01")
+        val dateVal = meta.releaseDate ?: meta.year?.let { "$it-01-01" }
+        if (dateVal != null) {
+            root.put(if (isTv) "first_air_date" else "release_date", dateVal)
         }
         if (meta.imdbId != null) {
             root.put("imdb_id", meta.imdbId)
@@ -483,6 +596,7 @@ object TmdbBridge {
 
     /**
      * Centralized method to fetch the top 10 trending items for a media type from TMDB.
+     * Supports daily/weekly windows, region filtering, pagination, and strictly excludes unreleased titles.
      */
     suspend fun fetchTrendingTopTen(
         type: MediaType,
@@ -490,78 +604,84 @@ object TmdbBridge {
         preset: ContentRegionPreset = activeRegionPreset,
         client: OkHttpClient = DohDns.metadataClient,
         apiKey: String = DEFAULT_API_KEY,
-        dispatcher: CoroutineDispatcher = Dispatchers.IO
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        timeWindow: String = "day",
+        page: Int = 1,
+        forceRefresh: Boolean = false
     ): List<MediaItem> = withContext(dispatcher) {
         try {
             val endpointType = when (type) {
                 MediaType.TV_SERIES, MediaType.ANIME -> "tv"
                 else -> "movie"
             }
-            val todayStr = java.time.LocalDate.now().toString()
+            val normalizedWindow = if (timeWindow.equals("week", ignoreCase = true)) "week" else "day"
+            val today = todayForPreset(preset)
+            val todayStr = today.toString()
+            val safePage = page.coerceAtLeast(1)
             val url = if (preset == ContentRegionPreset.GLOBAL) {
-                appendApiKey("$BASE_URL/trending/$endpointType/day?language=$language", apiKey)
+                appendApiKey("$BASE_URL/trending/$endpointType/$normalizedWindow?language=$language&page=$safePage", apiKey)
             } else {
                 val dateFilter = if (endpointType == "tv") {
-                    "first_air_date.lte=$todayStr"
+                    "first_air_date.lte=$todayStr&without_genres=$SOAP_GENRE_ID"
                 } else {
                     "primary_release_date.lte=$todayStr"
                 }
+                val regionParam = preset.regionCode?.let { "region=$it&" } ?: ""
                 val langParam = preset.originalLanguages?.let { "with_original_language=$it&" } ?: ""
-                appendApiKey("$BASE_URL/discover/$endpointType?${langParam}sort_by=popularity.desc&$dateFilter", apiKey)
+                appendApiKey("$BASE_URL/discover/$endpointType?${langParam}${regionParam}sort_by=popularity.desc&$dateFilter&page=$safePage", apiKey)
             }
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", DEFAULT_USER_AGENT)
-                .get()
-                .build()
+            val body = executeSingleFlightGet(client, url, forceNetwork = forceRefresh) ?: return@withContext emptyList()
+            val parsed = json.parseToJsonElement(body).jsonObject
+            val results = parsed["results"]?.jsonArray ?: return@withContext emptyList()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string() ?: return@withContext emptyList()
-                val parsed = json.parseToJsonElement(body).jsonObject
-                val results = parsed["results"]?.jsonArray ?: return@withContext emptyList()
+            val items = mutableListOf<MediaItem>()
+            val seenIds = HashSet<String>()
+            val isTv = type == MediaType.TV_SERIES || type == MediaType.ANIME
+            for (elem in results) {
+                if (items.size >= 10) break
+                val obj = elem.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+                if (!seenIds.add(id)) continue
+                val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
+                if (posterPath.isNullOrBlank()) continue
 
-                val items = mutableListOf<MediaItem>()
-                for (elem in results) {
-                    if (items.size >= 10) break
-                    val obj = elem.jsonObject
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
-                    val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
-                    if (posterPath.isNullOrBlank()) continue
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: "Untitled"
+                val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
+                val voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
+                val releaseDate = obj["release_date"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+                val year = releaseDate?.take(4)?.toIntOrNull()
 
-                    val title = obj["title"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["name"]?.jsonPrimitive?.contentOrNull
-                        ?: "Untitled"
-                    val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
-                    val voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
-                    val releaseDate = obj["release_date"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["first_air_date"]?.jsonPrimitive?.contentOrNull
-                    val year = releaseDate?.take(4)?.toIntOrNull()
-
-                    val posterUrl = "https://image.tmdb.org/t/p/w780$posterPath"
-                    val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
-                    val ratingStr = voteAverage?.let { String.format(Locale.US, "%.1f", it) }
-
-                    val relStatus = resolveReleaseStatus(id, type == MediaType.TV_SERIES || type == MediaType.ANIME, releaseDate, null)
-                    items.add(
-                        MediaItem(
-                            id = id,
-                            title = title,
-                            url = "",
-                            posterUrl = posterUrl,
-                            backdropUrl = backdropUrl,
-                            type = type,
-                            year = year,
-                            rating = ratingStr,
-                            quality = "1080p",
-                            provider = "tmdb",
-                            releaseDate = releaseDate,
-                            releaseStatus = relStatus
-                        )
-                    )
+                val relStatus = resolveReleaseStatus(id, isTv, releaseDate, null, today)
+                // Strictly exclude future/unreleased titles from Trending Top 10
+                if (relStatus == ReleaseStatus.UPCOMING || isStrictlyUpcomingDate(releaseDate, today)) {
+                    continue
                 }
-                items
+
+                val posterUrl = "https://image.tmdb.org/t/p/w780$posterPath"
+                val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
+                val ratingStr = voteAverage?.let { String.format(Locale.US, "%.1f", it) }
+
+                items.add(
+                    MediaItem(
+                        id = id,
+                        title = title,
+                        url = "",
+                        posterUrl = posterUrl,
+                        backdropUrl = backdropUrl,
+                        type = type,
+                        year = year,
+                        rating = ratingStr,
+                        quality = "1080p",
+                        provider = "tmdb",
+                        releaseDate = releaseDate,
+                        releaseStatus = relStatus
+                    )
+                )
             }
+            items
         } catch (_: Exception) {
             emptyList()
         }
@@ -569,6 +689,7 @@ object TmdbBridge {
 
     /**
      * Fetches top trending items (movies and TV series) across all categories from TMDB.
+     * Excludes unreleased future titles, supports daily/weekly windows, pagination, and regional Movie+TV blending.
      */
     suspend fun fetchTrendingAll(
         timeWindow: String = "day",
@@ -576,30 +697,24 @@ object TmdbBridge {
         client: OkHttpClient = DohDns.metadataClient,
         apiKey: String = DEFAULT_API_KEY,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
-        preset: ContentRegionPreset = activeRegionPreset
+        preset: ContentRegionPreset = activeRegionPreset,
+        page: Int = 1,
+        forceRefresh: Boolean = false
     ): List<MediaItem> = withContext(dispatcher) {
         try {
-            val url = if (preset == ContentRegionPreset.GLOBAL) {
-                appendApiKey("$BASE_URL/trending/all/$timeWindow?language=$language", apiKey)
-            } else {
-                val langParam = preset.originalLanguages?.let { "with_original_language=$it&" } ?: ""
-                val regionParam = preset.regionCode?.let { "region=$it&" } ?: ""
-                val todayStr = java.time.LocalDate.now().toString()
-                appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey)
-            }
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", DEFAULT_USER_AGENT)
-                .get()
-                .build()
+            val normalizedWindow = if (timeWindow.equals("week", ignoreCase = true)) "week" else "day"
+            val today = todayForPreset(preset)
+            val todayStr = today.toString()
+            val safePage = page.coerceAtLeast(1)
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string() ?: return@withContext emptyList()
+            if (preset == ContentRegionPreset.GLOBAL) {
+                val url = appendApiKey("$BASE_URL/trending/all/$normalizedWindow?language=$language&page=$safePage", apiKey)
+                val body = executeSingleFlightGet(client, url, forceNetwork = forceRefresh) ?: return@withContext emptyList()
                 val parsed = json.parseToJsonElement(body).jsonObject
                 val results = parsed["results"]?.jsonArray ?: return@withContext emptyList()
 
                 val items = mutableListOf<MediaItem>()
+                val seenKeys = HashSet<String>()
                 for (elem in results) {
                     if (items.size >= 10) break
                     val obj = elem.jsonObject
@@ -610,21 +725,28 @@ object TmdbBridge {
                     val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
                     if (posterPath.isNullOrBlank()) continue
 
-                    val isTv = mediaTypeStr == "tv" || obj.containsKey("first_air_date") || (obj.containsKey("name") && !obj.containsKey("title"))
-                    val title = obj["title"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["name"]?.jsonPrimitive?.contentOrNull
-                        ?: "Untitled"
+                    val firstAir = obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+                    val nameField = obj["name"]?.jsonPrimitive?.contentOrNull
+                    val titleField = obj["title"]?.jsonPrimitive?.contentOrNull
+                    val isTv = mediaTypeStr == "tv" || !firstAir.isNullOrBlank() || (!nameField.isNullOrBlank() && titleField.isNullOrBlank())
+                    val itemKey = "${if (isTv) "tv" else "movie"}:$id"
+                    if (!seenKeys.add(itemKey)) continue
+
+                    val title = titleField ?: nameField ?: "Untitled"
                     val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
                     val voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
-                    val releaseDate = obj["release_date"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+                    val releaseDate = obj["release_date"]?.jsonPrimitive?.contentOrNull ?: firstAir
                     val year = releaseDate?.take(4)?.toIntOrNull()
+
+                    val relStatus = resolveReleaseStatus(id, isTv, releaseDate, null, today)
+                    if (relStatus == ReleaseStatus.UPCOMING || isStrictlyUpcomingDate(releaseDate, today)) {
+                        continue
+                    }
 
                     val posterUrl = "https://image.tmdb.org/t/p/w780$posterPath"
                     val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
                     val ratingStr = voteAverage?.let { String.format(Locale.US, "%.1f", it) }
 
-                    val relStatus = resolveReleaseStatus(id, isTv, releaseDate, null)
                     items.add(
                         MediaItem(
                             id = id,
@@ -643,6 +765,39 @@ object TmdbBridge {
                     )
                 }
                 items
+            } else {
+                // Regional preset: combine released Movies and released TV Series concurrently
+                val langParam = preset.originalLanguages?.let { "with_original_language=$it&" } ?: ""
+                val regionParam = preset.regionCode?.let { "region=$it&" } ?: ""
+                val recencyWindowDays = if (normalizedWindow == "week") 90L else 60L
+                val gteDate = today.minusDays(recencyWindowDays).toString()
+                val movieUrl = appendApiKey(
+                    "$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.gte=$gteDate&primary_release_date.lte=$todayStr&page=$safePage",
+                    apiKey
+                )
+                val tvUrl = appendApiKey(
+                    "$BASE_URL/discover/tv?${langParam}without_genres=$SOAP_GENRE_ID&sort_by=popularity.desc&first_air_date.lte=$todayStr&page=$safePage",
+                    apiKey
+                )
+                val (movieRow, tvRow) = coroutineScope {
+                    val mAsync = async { fetchCatalogRow(client, "Movies", movieUrl, "tmdb", apiKey = apiKey, forceRefresh = forceRefresh) }
+                    val tAsync = async { fetchCatalogRow(client, "Series", tvUrl, "tmdb", apiKey = apiKey, forceRefresh = forceRefresh) }
+                    mAsync.await()?.items.orEmpty() to tAsync.await()?.items.orEmpty()
+                }
+                val merged = mutableListOf<MediaItem>()
+                val seenKeys = HashSet<String>()
+                val maxSize = maxOf(movieRow.size, tvRow.size)
+                for (i in 0 until maxSize) {
+                    if (i < movieRow.size && merged.size < 10) {
+                        val m = movieRow[i]
+                        if (seenKeys.add("movie:${m.id}")) merged.add(m)
+                    }
+                    if (i < tvRow.size && merged.size < 10) {
+                        val t = tvRow[i]
+                        if (seenKeys.add("tv:${t.id}")) merged.add(t)
+                    }
+                }
+                merged
             }
         } catch (_: Exception) {
             emptyList()
@@ -1150,9 +1305,9 @@ object TmdbBridge {
     ): String? = withContext(Dispatchers.IO) {
         val clean = tmdbId.trim().removePrefix("tmdb:").removePrefix("tmdb/").substringBefore(':').substringBefore('/')
         if (clean.isBlank()) return@withContext null
-        logoCache[clean]?.let { return@withContext it }
-
         val typeStr = if (isTv) "tv" else "movie"
+        val typedCacheKey = "$typeStr:$clean"
+        logoCache[typedCacheKey]?.let { return@withContext it }
 
         // 1. Primary: TMDB Images API with English priority
         try {
@@ -1181,7 +1336,7 @@ object TmdbBridge {
                         }
                         if (bestPath != null) {
                             val fullUrl = "https://image.tmdb.org/t/p/w500$bestPath"
-                            logoCache[clean] = fullUrl
+                            logoCache[typedCacheKey] = fullUrl
                             return@withContext fullUrl
                         }
                     }
@@ -1201,7 +1356,7 @@ object TmdbBridge {
                     val firstLogo = logosArr?.firstOrNull()?.jsonObject?.get("file_path")?.jsonPrimitive?.contentOrNull
                     if (firstLogo != null) {
                         val fullUrl = "https://image.tmdb.org/t/p/w500$firstLogo"
-                        logoCache[clean] = fullUrl
+                        logoCache[typedCacheKey] = fullUrl
                         return@withContext fullUrl
                     }
                 }
@@ -1276,7 +1431,7 @@ object TmdbBridge {
         for (attempt in 1..3) {
             try {
                 var endpoint = if (isTv) "tv" else "movie"
-                val append = "credits,external_ids,videos,recommendations,images,alternative_titles,translations," +
+                val append = "credits,external_ids,videos,recommendations,images,alternative_titles,translations,watch/providers," +
                         if (isTv) "content_ratings" else "release_dates"
                 val url = appendApiKey("$BASE_URL/$endpoint/$numericTmdbId?append_to_response=$append&include_image_language=en,null", apiKey)
 
@@ -1286,12 +1441,13 @@ object TmdbBridge {
                 }
 
                 if (statusCode == 429) {
+                    onTmdbFailure?.invoke("HTTP_429", url.substringBefore('?'), "TMDB rate limited during details fetch")
                     delay(400L * attempt)
                     continue
                 }
                 if (statusCode == 404) {
                     val altEndpoint = if (endpoint == "tv") "movie" else "tv"
-                    val altAppend = "credits,external_ids,videos,recommendations,images,alternative_titles,translations," +
+                    val altAppend = "credits,external_ids,videos,recommendations,images,alternative_titles,translations,watch/providers," +
                             if (altEndpoint == "tv") "content_ratings" else "release_dates"
                     val altUrl = appendApiKey("$BASE_URL/$altEndpoint/$numericTmdbId?append_to_response=$altAppend&include_image_language=en,null", apiKey)
                     val altReq = Request.Builder().url(altUrl).header("User-Agent", DEFAULT_USER_AGENT).build()
@@ -1365,23 +1521,34 @@ object TmdbBridge {
                 val origLang = root["original_language"]?.jsonPrimitive?.contentOrNull
                 val originCountry = root["origin_country"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
 
-                // Content Rating (US certification)
+                // Content Rating (active region prioritized, fallback US)
+                val effectiveIsTv = endpoint == "tv"
+                val targetRegion = activeRegionPreset.regionCode ?: "US"
                 var contentRating: String? = null
-                if (isTv) {
+                if (effectiveIsTv) {
                     val crResults = root["content_ratings"]?.jsonObject?.get("results")?.jsonArray
                     contentRating = crResults?.firstOrNull {
-                        it.jsonObject["iso_3166_1"]?.jsonPrimitive?.contentOrNull == "US"
+                        it.jsonObject["iso_3166_1"]?.jsonPrimitive?.contentOrNull == targetRegion
                     }?.jsonObject?.get("rating")?.jsonPrimitive?.contentOrNull
+                        ?: crResults?.firstOrNull {
+                            it.jsonObject["iso_3166_1"]?.jsonPrimitive?.contentOrNull == "US"
+                        }?.jsonObject?.get("rating")?.jsonPrimitive?.contentOrNull
                         ?: crResults?.firstOrNull()?.jsonObject?.get("rating")?.jsonPrimitive?.contentOrNull
                 } else {
                     val rdResults = root["release_dates"]?.jsonObject?.get("results")?.jsonArray
-                    val usRelease = rdResults?.firstOrNull {
+                    val regionRelease = (rdResults?.firstOrNull {
+                        it.jsonObject["iso_3166_1"]?.jsonPrimitive?.contentOrNull == targetRegion
+                    } ?: rdResults?.firstOrNull {
                         it.jsonObject["iso_3166_1"]?.jsonPrimitive?.contentOrNull == "US"
-                    }?.jsonObject?.get("release_dates")?.jsonArray
-                    contentRating = usRelease?.firstOrNull {
+                    })?.jsonObject?.get("release_dates")?.jsonArray
+                    contentRating = regionRelease?.firstOrNull {
                         val cert = it.jsonObject["certification"]?.jsonPrimitive?.contentOrNull
                         !cert.isNullOrBlank()
                     }?.jsonObject?.get("certification")?.jsonPrimitive?.contentOrNull
+                }
+
+                val parsedWatchProviders = root["watch/providers"]?.jsonObject?.let { wpObj ->
+                    parseWatchProvidersFromPayload(wpObj, targetRegion)
                 }
 
                 // Cast
@@ -1637,7 +1804,7 @@ object TmdbBridge {
                     }
                     if (bestPath != null) {
                         logoUrl = "https://image.tmdb.org/t/p/w500$bestPath"
-                        logoCache[numericTmdbId] = logoUrl
+                        logoCache["$endpoint:$numericTmdbId"] = logoUrl
                     }
                 }
                 if (logoUrl == null) {
@@ -1714,6 +1881,12 @@ object TmdbBridge {
                     }
                 }
 
+                val detailRelStatus = resolveReleaseStatus(
+                    id = numericTmdbId,
+                    isTv = effectiveIsTv,
+                    releaseDateStr = initialDate,
+                    feedForcedStatus = null
+                )
                 val enriched = EnrichedMetadata(
                     tmdbId = numericTmdbId,
                     title = title,
@@ -1750,7 +1923,10 @@ object TmdbBridge {
                     englishTitle = englishTitle,
                     nativeTitle = nativeTitle,
                     animeSynonyms = animeSynonymsList.distinct(),
-                    seasonSpecificTitles = seasonSpecificMap.mapValues { it.value.distinct() }
+                    seasonSpecificTitles = seasonSpecificMap.mapValues { it.value.distinct() },
+                    releaseDate = initialDate,
+                    releaseStatus = detailRelStatus,
+                    watchProviders = parsedWatchProviders
                 )
                 enrichedCache["$endpoint:$numericTmdbId"] = enriched
                 enrichedCache["$endpointPrefix:$numericTmdbId"] = enriched
@@ -1862,8 +2038,8 @@ object TmdbBridge {
     }
 
     /**
-     * Fetches and parses a standard TMDB category feed into a [CatalogRow] with transparent PNG logos
-     * for candidate items to satisfy the Home Hero Carousel requirement.
+     * Fetches and parses a standard TMDB category feed into a [CatalogRow] with strict release-date validation,
+     * deduplication, pagination, and optional force-network bypass.
      */
     suspend fun fetchCatalogRow(
         client: OkHttpClient,
@@ -1873,107 +2049,160 @@ object TmdbBridge {
         resolveLogos: Boolean = false,
         apiKey: String = DEFAULT_API_KEY,
         eyebrow: String? = null,
-        subtitle: String? = null
+        subtitle: String? = null,
+        page: Int = 1,
+        forceRefresh: Boolean = false,
+        preset: ContentRegionPreset = activeRegionPreset
     ): CatalogRow? = withContext(Dispatchers.IO) {
+        val isUpcomingFeed = url.contains("/movie/upcoming") ||
+            url.contains("primary_release_date.gt") ||
+            url.contains("first_air_date.gt") ||
+            title.contains("Upcoming", ignoreCase = true)
+        val isRecentReleasesFeed = title.contains("Recently Released", ignoreCase = true) ||
+            url.contains("sort_by=primary_release_date.desc") ||
+            url.contains("sort_by=first_air_date.desc")
         val feedForcedStatus = when {
             url.contains("/movie/now_playing") || url.contains("with_release_type=2|3") || title.contains("In Cinemas", ignoreCase = true) -> ReleaseStatus.IN_CINEMAS
-            url.contains("/movie/upcoming") || url.contains("primary_release_date.gt=") || title.contains("Upcoming", ignoreCase = true) -> ReleaseStatus.UPCOMING
+            isUpcomingFeed -> ReleaseStatus.UPCOMING
             else -> null
         }
-        try {
-            val req = Request.Builder().url(url).header("User-Agent", DEFAULT_USER_AGENT).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body?.string() ?: return@withContext null
-                val root = json.parseToJsonElement(body).jsonObject
-                val resultsArr = root["results"]?.jsonArray ?: return@withContext null
 
-                val items = mutableListOf<MediaItem>()
-                for (elem in resultsArr) {
-                    val obj = elem.jsonObject
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
-                    val mediaTypeStr = obj["media_type"]?.jsonPrimitive?.contentOrNull
-                    val isTv = mediaTypeStr == "tv" || obj.containsKey("first_air_date") || obj.containsKey("name")
-                    val itemTitle = obj["title"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["name"]?.jsonPrimitive?.contentOrNull
-                        ?: "Unknown"
+        val today = todayForPreset(preset)
+        val todayStr = today.toString()
+        val safePage = page.coerceAtLeast(1)
 
-                    val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
-                    val posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
-                    val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
-                    val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" } ?: posterUrl
-
-                    val dateStr = obj["release_date"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["first_air_date"]?.jsonPrimitive?.contentOrNull
-                    val year = dateStr?.take(4)?.toIntOrNull()
-                    val vote = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
-
-                    val relStatus = resolveReleaseStatus(id, isTv, dateStr, feedForcedStatus)
-                    items.add(
-                        MediaItem(
-                            id = id,
-                            title = itemTitle,
-                            url = "tmdb://$id",
-                            posterUrl = posterUrl,
-                            backdropUrl = backdropUrl,
-                            type = if (isTv) MediaType.TV_SERIES else MediaType.MOVIE,
-                            year = year,
-                            rating = vote?.let { String.format(Locale.US, "%.1f", it) },
-                            quality = "1080p",
-                            provider = providerName,
-                            releaseDate = dateStr,
-                            releaseStatus = relStatus
-                        )
-                    )
-                }
-
-                // Cache soap genre if present
-                for (elem in resultsArr) {
-                    val obj = elem.jsonObject
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
-                    val gIds = obj["genre_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
-                    if (gIds.contains(SOAP_GENRE_ID)) {
-                        indianTvSerialsCache.add(id)
-                    }
-                }
-
-                // For candidate hero items, resolve top 6 logos quickly (excluding Indian TV serials when in Indian regions)
-                val finalItems = if (resolveLogos && items.isNotEmpty()) {
-                    coroutineScope {
-                        val candidateItems = if (activeRegionPreset.isIndianRegion) {
-                            items.filterNot { isIndianTvSerial(it) }
-                        } else {
-                            items
-                        }
-                        val topIdsToResolve = candidateItems.take(6).map { it.id }.toSet()
-                        items.map { item ->
-                            if (item.id in topIdsToResolve) {
-                                async {
-                                    val logo = resolveLogo(client, item.id, item.type == MediaType.TV_SERIES, apiKey = apiKey)
-                                    item.copy(logoUrl = logo)
-                                }
-                            } else {
-                                async { item }
-                            }
-                        }.awaitAll()
-                    }
-                } else {
-                    items
-                }
-
-                val cleanTitle = title.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
-                val cleanEyebrow = eyebrow?.replace(Regex("\\s*\\([^)]*\\)"), "")?.trim()
-                val cleanSubtitle = subtitle?.replace(Regex("\\s*\\([^)]*\\)"), "")?.trim()
-
-                if (finalItems.isNotEmpty()) {
-                    CatalogRow(
-                        title = cleanTitle,
-                        items = finalItems,
-                        subtitle = cleanSubtitle,
-                        eyebrow = cleanEyebrow
-                    )
-                } else null
+        var targetUrl = url
+        if (!targetUrl.contains("page=")) {
+            val sep = if (targetUrl.contains("?")) "&" else "?"
+            targetUrl = "$targetUrl${sep}page=$safePage"
+        }
+        // Guarantee discover endpoints exclude unreleased future titles unless this is explicitly an Upcoming feed
+        if (!isUpcomingFeed) {
+            if (targetUrl.contains("/discover/movie") && !targetUrl.contains("primary_release_date.lte") && !targetUrl.contains("release_date.lte")) {
+                targetUrl += "&primary_release_date.lte=$todayStr"
+            } else if (targetUrl.contains("/discover/tv") && !targetUrl.contains("first_air_date.lte")) {
+                targetUrl += "&first_air_date.lte=$todayStr"
             }
+        }
+
+        try {
+            val body = executeSingleFlightGet(client, targetUrl, forceNetwork = forceRefresh) ?: return@withContext null
+            val root = json.parseToJsonElement(body).jsonObject
+            val resultsArr = root["results"]?.jsonArray ?: return@withContext null
+
+            val items = mutableListOf<MediaItem>()
+            val seenItemKeys = HashSet<String>()
+            for (elem in resultsArr) {
+                val obj = elem.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+                val mediaTypeStr = obj["media_type"]?.jsonPrimitive?.contentOrNull
+                if (mediaTypeStr == "person") continue
+
+                val firstAir = obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+                val nameField = obj["name"]?.jsonPrimitive?.contentOrNull
+                val titleField = obj["title"]?.jsonPrimitive?.contentOrNull
+                val isTv = mediaTypeStr == "tv" ||
+                    !firstAir.isNullOrBlank() ||
+                    targetUrl.contains("/discover/tv") ||
+                    targetUrl.contains("/tv/") ||
+                    (!nameField.isNullOrBlank() && titleField.isNullOrBlank())
+
+                val itemKey = "${if (isTv) "tv" else "movie"}:$id"
+                if (!seenItemKeys.add(itemKey)) continue
+
+                val itemTitle = titleField ?: nameField ?: "Unknown"
+
+                val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
+                val posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
+                val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
+                val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" } ?: posterUrl
+
+                val dateStr = obj["release_date"]?.jsonPrimitive?.contentOrNull ?: firstAir
+                val year = dateStr?.take(4)?.toIntOrNull()
+                val vote = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
+
+                val relStatus = resolveReleaseStatus(id, isTv, dateStr, feedForcedStatus, today)
+
+                if (isUpcomingFeed) {
+                    // Only strictly future releases or unscheduled announced titles belong in Upcoming
+                    if (isConfirmedReleasedDate(dateStr, today)) continue
+                } else {
+                    // Exclude future / unreleased titles from all released feeds
+                    if (relStatus == ReleaseStatus.UPCOMING || isStrictlyUpcomingDate(dateStr, today)) continue
+                    // Recent Releases must have a confirmed valid release date <= today
+                    if (isRecentReleasesFeed && !isConfirmedReleasedDate(dateStr, today)) continue
+                }
+
+                items.add(
+                    MediaItem(
+                        id = id,
+                        title = itemTitle,
+                        url = "tmdb://$id",
+                        posterUrl = posterUrl,
+                        backdropUrl = backdropUrl,
+                        type = if (isTv) MediaType.TV_SERIES else MediaType.MOVIE,
+                        year = year,
+                        rating = vote?.let { String.format(Locale.US, "%.1f", it) },
+                        quality = "1080p",
+                        provider = providerName,
+                        releaseDate = dateStr,
+                        releaseStatus = relStatus
+                    )
+                )
+            }
+
+            // Cache soap genre if present
+            for (elem in resultsArr) {
+                val obj = elem.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+                val gIds = obj["genre_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
+                if (gIds.contains(SOAP_GENRE_ID)) {
+                    indianTvSerialsCache.add(id)
+                }
+            }
+
+            val sortedItems = when {
+                isRecentReleasesFeed -> items.sortedByDescending { parseIsoLocalDate(it.releaseDate) ?: LocalDate.MIN }
+                isUpcomingFeed -> items.sortedBy { parseIsoLocalDate(it.releaseDate) ?: LocalDate.MAX }
+                else -> items
+            }
+
+            // For candidate hero items, resolve top 6 logos quickly (excluding Indian TV serials when in Indian regions)
+            val finalItems = if (resolveLogos && sortedItems.isNotEmpty()) {
+                coroutineScope {
+                    val candidateItems = if (preset.isIndianRegion) {
+                        sortedItems.filterNot { isIndianTvSerial(it) }
+                    } else {
+                        sortedItems
+                    }
+                    val topIdsToResolve = candidateItems.take(6).map { it.id }.toSet()
+                    sortedItems.map { item ->
+                        if (item.id in topIdsToResolve) {
+                            async {
+                                val logo = resolveLogo(client, item.id, item.type == MediaType.TV_SERIES, apiKey = apiKey)
+                                item.copy(logoUrl = logo)
+                            }
+                        } else {
+                            async { item }
+                        }
+                    }.awaitAll()
+                }
+            } else {
+                sortedItems
+            }
+
+            val cleanTitle = title.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
+            val cleanEyebrow = eyebrow?.replace(Regex("\\s*\\([^)]*\\)"), "")?.trim()
+            val cleanSubtitle = subtitle?.replace(Regex("\\s*\\([^)]*\\)"), "")?.trim()
+
+            if (finalItems.isNotEmpty()) {
+                CatalogRow(
+                    title = cleanTitle,
+                    items = finalItems,
+                    subtitle = cleanSubtitle,
+                    eyebrow = cleanEyebrow
+                )
+            } else null
         } catch (_: Exception) {
             null
         }
@@ -2114,59 +2343,72 @@ object TmdbBridge {
         todayStr: String,
         apiKey: String
     ): List<FeedDef> {
+        val today = parseIsoLocalDate(todayStr) ?: todayForPreset(preset)
+        val resolvedToday = today.toString()
+        val recentStartStr = today.minusDays(90).toString()
+        val tomorrowStr = today.plusDays(1).toString()
+
         return if (preset == ContentRegionPreset.GLOBAL) {
             listOf(
-                FeedDef("Trending Today", appendApiKey("$BASE_URL/trending/all/day", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Top trending titles today"),
-                FeedDef("Trending Movies", appendApiKey("$BASE_URL/trending/movie/week", apiKey), resolveLogos = true, eyebrow = "MOVIES", subtitle = "Most popular movies this week"),
+                FeedDef("Trending Today", appendApiKey("$BASE_URL/trending/all/day", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Top trending releases today"),
+                FeedDef("Trending This Week", appendApiKey("$BASE_URL/trending/all/week", apiKey), resolveLogos = false, eyebrow = "TRENDING", subtitle = "Most popular titles this week"),
+                FeedDef("Recently Released Movies", appendApiKey("$BASE_URL/discover/movie?sort_by=primary_release_date.desc&primary_release_date.gte=$recentStartStr&primary_release_date.lte=$resolvedToday&with_release_type=2|3|4|5|6&vote_count.gte=5", apiKey), resolveLogos = true, eyebrow = "NEW MOVIES", subtitle = "Latest released films worldwide"),
+                FeedDef("Recently Released Series", appendApiKey("$BASE_URL/discover/tv?sort_by=first_air_date.desc&first_air_date.gte=$recentStartStr&first_air_date.lte=$resolvedToday&vote_count.gte=3", apiKey), resolveLogos = true, eyebrow = "NEW SERIES", subtitle = "Newly premiered television & web series"),
+                FeedDef("In Cinemas Now", appendApiKey("$BASE_URL/movie/now_playing", apiKey), resolveLogos = false, eyebrow = "IN CINEMAS", subtitle = "Currently playing in theaters"),
                 FeedDef("Popular Movies", appendApiKey("$BASE_URL/movie/popular", apiKey), resolveLogos = true, eyebrow = "POPULAR", subtitle = "Global box office hits"),
                 FeedDef("Popular TV Shows", appendApiKey("$BASE_URL/tv/popular", apiKey), resolveLogos = true, eyebrow = "SERIES", subtitle = "Top television & web series"),
-                FeedDef("Upcoming Releases", appendApiKey("$BASE_URL/movie/upcoming", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated upcoming releases"),
+                FeedDef("Upcoming Releases", appendApiKey("$BASE_URL/discover/movie?primary_release_date.gte=$tomorrowStr&sort_by=primary_release_date.asc", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated upcoming movie releases"),
+                FeedDef("Upcoming TV Series", appendApiKey("$BASE_URL/discover/tv?first_air_date.gte=$tomorrowStr&sort_by=first_air_date.asc", apiKey), resolveLogos = false, eyebrow = "UPCOMING TV", subtitle = "Upcoming series premieres"),
                 FeedDef("Top Rated Movies", appendApiKey("$BASE_URL/movie/top_rated", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "Highest rated by audiences"),
                 FeedDef("Binge-Worthy TV Series", appendApiKey("$BASE_URL/trending/tv/week", apiKey), resolveLogos = false, eyebrow = "BINGE", subtitle = "Trending series this week")
             )
         } else if (preset == ContentRegionPreset.SOUTH_INDIA_ALL) {
             val feeds = mutableListOf<FeedDef>()
             val teTaMlKn = "te|ta|ml|kn"
-            feeds.add(FeedDef("Trending in South India", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Trending regional blockbusters"))
-            feeds.add(FeedDef("Telugu Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=te&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "TOLLYWOOD", subtitle = "Tollywood blockbusters & releases"))
-            feeds.add(FeedDef("Tamil Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ta&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "KOLLYWOOD", subtitle = "Kollywood celebrated cinema"))
-            feeds.add(FeedDef("Malayalam Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ml&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "MOLLYWOOD", subtitle = "Critically acclaimed Malayalam films"))
-            feeds.add(FeedDef("Kannada Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=kn&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "SANDALWOOD", subtitle = "Sandalwood hits & mass cinema"))
-            val streamingOttNetworks = "213|1024|3919|2739|3422|2590|4768|2162|3698|2235|3144|2420|2552"
-            feeds.add(FeedDef("Popular South Indian Web Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&with_networks=$streamingOttNetworks&without_genres=10766&sort_by=popularity.desc", apiKey), resolveLogos = true, eyebrow = "WEB SERIES", subtitle = "Regional OTT originals & streaming series"))
-            feeds.add(FeedDef("South Indian Television Serials", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&sort_by=popularity.desc&first_air_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "TV SERIALS", subtitle = "Daily broadcast serials & television shows"))
-            feeds.add(FeedDef("Upcoming South Indian Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&sort_by=popularity.desc&primary_release_date.gt=$todayStr", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated South Indian releases"))
-            feeds.add(FeedDef("Top Rated South Indian Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&sort_by=vote_average.desc&vote_count.gte=30", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "Highest rated South Indian movies"))
-            feeds.add(FeedDef("South Indian Action Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=28,12&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ACTION", subtitle = "High-octane mass action"))
-            feeds.add(FeedDef("South Indian Thrillers", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=53&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "THRILLER", subtitle = "Edge-of-the-seat suspense & crime"))
-            feeds.add(FeedDef("South Indian Comedy Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=35&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "COMEDY", subtitle = "Laugh-out-loud regional entertainers"))
-            feeds.add(FeedDef("South Indian Romantic Stories", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=10749&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ROMANCE", subtitle = "Heartwarming love & romance"))
-            feeds.add(FeedDef("South Indian Family Entertainment", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=10751,18&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "FAMILY", subtitle = "Clean family drama & emotional stories"))
-            feeds.add(FeedDef("South Indian Crime & Mystery", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&with_genres=80,9648&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "CRIME", subtitle = "Detective stories & investigations"))
-            feeds.add(FeedDef("South Indian Sci-Fi & Fantasy", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=878,14&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "SCI-FI", subtitle = "Speculative fiction & visual spectacles"))
-            feeds.add(FeedDef("South Indian Horror & Supernatural", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&with_genres=27&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "HORROR", subtitle = "Spine-chilling thrillers & paranormal stories"))
+            feeds.add(FeedDef("Trending in South India", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Trending regional blockbusters"))
+            feeds.add(FeedDef("Recently Released Movies", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&sort_by=primary_release_date.desc&primary_release_date.gte=$recentStartStr&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "NEW MOVIES", subtitle = "Latest South Indian cinema releases"))
+            feeds.add(FeedDef("Recently Released Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&without_genres=$SOAP_GENRE_ID&sort_by=first_air_date.desc&first_air_date.gte=$recentStartStr&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "NEW SERIES", subtitle = "Latest regional web & TV premieres"))
+            feeds.add(FeedDef("Telugu Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=te&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TOLLYWOOD", subtitle = "Tollywood blockbusters & releases"))
+            feeds.add(FeedDef("Tamil Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ta&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "KOLLYWOOD", subtitle = "Kollywood celebrated cinema"))
+            feeds.add(FeedDef("Malayalam Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ml&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "MOLLYWOOD", subtitle = "Critically acclaimed Malayalam films"))
+            feeds.add(FeedDef("Kannada Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=kn&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "SANDALWOOD", subtitle = "Sandalwood hits & mass cinema"))
+            feeds.add(FeedDef("Popular South Indian Web Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&without_genres=$SOAP_GENRE_ID&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "WEB SERIES", subtitle = "Regional OTT originals & streaming series"))
+            feeds.add(FeedDef("South Indian Television Serials", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TV SERIALS", subtitle = "Daily broadcast serials & television shows"))
+            feeds.add(FeedDef("Upcoming South Indian Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&sort_by=primary_release_date.asc&primary_release_date.gte=$tomorrowStr", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated South Indian releases"))
+            feeds.add(FeedDef("Top Rated South Indian Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&sort_by=vote_average.desc&vote_count.gte=30&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "Highest rated South Indian movies"))
+            feeds.add(FeedDef("South Indian Action Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=28,12&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ACTION", subtitle = "High-octane mass action"))
+            feeds.add(FeedDef("South Indian Thrillers", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=53&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "THRILLER", subtitle = "Edge-of-the-seat suspense & crime"))
+            feeds.add(FeedDef("South Indian Comedy Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=35&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "COMEDY", subtitle = "Laugh-out-loud regional entertainers"))
+            feeds.add(FeedDef("South Indian Romantic Stories", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=10749&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ROMANCE", subtitle = "Heartwarming love & romance"))
+            feeds.add(FeedDef("South Indian Family Entertainment", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=10751,18&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "FAMILY", subtitle = "Clean family drama & emotional stories"))
+            feeds.add(FeedDef("South Indian Crime & Mystery", appendApiKey("$BASE_URL/discover/tv?with_original_language=$teTaMlKn&without_genres=$SOAP_GENRE_ID&with_genres=80,9648&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "CRIME", subtitle = "Detective stories & investigations"))
+            feeds.add(FeedDef("South Indian Sci-Fi & Fantasy", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=878,14&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "SCI-FI", subtitle = "Speculative fiction & visual spectacles"))
+            feeds.add(FeedDef("South Indian Horror & Supernatural", appendApiKey("$BASE_URL/discover/movie?with_original_language=$teTaMlKn&region=IN&with_genres=27&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "HORROR", subtitle = "Spine-chilling thrillers & paranormal stories"))
             feeds
         } else if (preset == ContentRegionPreset.INDIA_ALL) {
             val feeds = mutableListOf<FeedDef>()
             val allIndiaLangs = "hi|te|ta|ml|kn|bn|mr|pa"
-            feeds.add(FeedDef("Trending in India", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Pan-India trending releases"))
-            feeds.add(FeedDef("Bollywood Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=hi&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "BOLLYWOOD", subtitle = "Bollywood & Hindi blockbusters"))
-            feeds.add(FeedDef("Telugu Blockbusters", appendApiKey("$BASE_URL/discover/movie?with_original_language=te&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "TOLLYWOOD", subtitle = "Top Telugu cinema & action hits"))
-            feeds.add(FeedDef("Tamil Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ta&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "KOLLYWOOD", subtitle = "Kollywood blockbusters & stories"))
-            feeds.add(FeedDef("Malayalam Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ml&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "MOLLYWOOD", subtitle = "Critically acclaimed Malayalam cinema"))
-            feeds.add(FeedDef("Kannada Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=kn&sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "SANDALWOOD", subtitle = "Sandalwood hits & mass cinema"))
-            val streamingOttNetworks = "213|1024|3919|2739|3422|2590|4768|2162|3698|2235|3144|2420|2552"
-            feeds.add(FeedDef("Popular Indian Web Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&with_networks=$streamingOttNetworks&without_genres=10766&sort_by=popularity.desc", apiKey), resolveLogos = true, eyebrow = "WEB SERIES", subtitle = "Trending Indian OTT originals & web series"))
-            feeds.add(FeedDef("Indian Television Serials", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&sort_by=popularity.desc&first_air_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "TV SERIALS", subtitle = "Popular broadcast television serials & daily soaps"))
-            feeds.add(FeedDef("Upcoming Indian Releases", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&sort_by=popularity.desc&primary_release_date.gt=$todayStr", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated Indian releases"))
-            feeds.add(FeedDef("Top Rated Indian Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&sort_by=vote_average.desc&vote_count.gte=40", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "All-time highest rated Indian films"))
-            feeds.add(FeedDef("Indian Action & Masala", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&with_genres=28,12&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ACTION", subtitle = "High energy action entertainers"))
-            feeds.add(FeedDef("Indian Thrillers & Mysteries", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&with_genres=53,80&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "THRILLER", subtitle = "Suspense & crime investigations"))
-            feeds.add(FeedDef("Indian Comedy Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&with_genres=35&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "COMEDY", subtitle = "Popular comedy movies"))
-            feeds.add(FeedDef("Indian Romantic Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&with_genres=10749&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ROMANCE", subtitle = "Memorable love stories & romantic cinema"))
-            feeds.add(FeedDef("Indian Family Drama", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&with_genres=10751,18&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "DRAMA", subtitle = "Family sagas & emotional drama"))
-            feeds.add(FeedDef("Indian Crime & Detective Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&with_genres=80,9648&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "CRIME", subtitle = "Dark crime sagas & investigative thrillers"))
-            feeds.add(FeedDef("Indian Sci-Fi & Mythology", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&with_genres=878,14&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "SCI-FI", subtitle = "Epic mythologies & speculative science fiction"))
+            val indiaWithEnLangs = "hi|en|te|ta|ml|kn|bn|mr|pa"
+            feeds.add(FeedDef("Trending in India", appendApiKey("$BASE_URL/discover/movie?with_original_language=$indiaWithEnLangs&region=IN&sort_by=popularity.desc&primary_release_date.gte=${today.minusDays(180)}&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Pan-India trending releases"))
+            feeds.add(FeedDef("Recently Released Movies", appendApiKey("$BASE_URL/discover/movie?with_original_language=$indiaWithEnLangs&region=IN&sort_by=primary_release_date.desc&primary_release_date.gte=$recentStartStr&primary_release_date.lte=$resolvedToday&vote_count.gte=3", apiKey), resolveLogos = true, eyebrow = "NEW MOVIES", subtitle = "Latest movies released in India"))
+            feeds.add(FeedDef("Recently Released Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&without_genres=$SOAP_GENRE_ID&sort_by=first_air_date.desc&first_air_date.gte=$recentStartStr&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "NEW SERIES", subtitle = "Latest Indian web series & shows"))
+            feeds.add(FeedDef("Trending This Week", appendApiKey("$BASE_URL/trending/all/week", apiKey), resolveLogos = false, eyebrow = "TRENDING", subtitle = "Top trending worldwide this week"))
+            feeds.add(FeedDef("Bollywood Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=hi&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "BOLLYWOOD", subtitle = "Bollywood & Hindi blockbusters"))
+            feeds.add(FeedDef("Telugu Blockbusters", appendApiKey("$BASE_URL/discover/movie?with_original_language=te&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TOLLYWOOD", subtitle = "Top Telugu cinema & action hits"))
+            feeds.add(FeedDef("Tamil Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ta&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "KOLLYWOOD", subtitle = "Kollywood blockbusters & stories"))
+            feeds.add(FeedDef("Malayalam Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=ml&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "MOLLYWOOD", subtitle = "Critically acclaimed Malayalam cinema"))
+            feeds.add(FeedDef("Kannada Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=kn&region=IN&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "SANDALWOOD", subtitle = "Sandalwood hits & mass cinema"))
+            feeds.add(FeedDef("Popular Indian Web Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&without_genres=$SOAP_GENRE_ID&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "WEB SERIES", subtitle = "Trending Indian OTT originals & web series"))
+            feeds.add(FeedDef("Indian Television Serials", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TV SERIALS", subtitle = "Popular broadcast television serials & daily soaps"))
+            feeds.add(FeedDef("Upcoming Indian Releases", appendApiKey("$BASE_URL/discover/movie?with_original_language=$indiaWithEnLangs&region=IN&sort_by=primary_release_date.asc&primary_release_date.gte=$tomorrowStr", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated upcoming releases in India"))
+            feeds.add(FeedDef("Top Rated Indian Cinema", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&sort_by=vote_average.desc&vote_count.gte=40&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "All-time highest rated Indian films"))
+            feeds.add(FeedDef("Indian Action & Masala", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&with_genres=28,12&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ACTION", subtitle = "High energy action entertainers"))
+            feeds.add(FeedDef("Indian Thrillers & Mysteries", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&with_genres=53,80&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "THRILLER", subtitle = "Suspense & crime investigations"))
+            feeds.add(FeedDef("Indian Comedy Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&with_genres=35&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "COMEDY", subtitle = "Popular comedy movies"))
+            feeds.add(FeedDef("Indian Romantic Hits", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&with_genres=10749&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ROMANCE", subtitle = "Memorable love stories & romantic cinema"))
+            feeds.add(FeedDef("Indian Family Drama", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&with_genres=10751,18&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "DRAMA", subtitle = "Family sagas & emotional drama"))
+            feeds.add(FeedDef("Indian Crime & Detective Series", appendApiKey("$BASE_URL/discover/tv?with_original_language=$allIndiaLangs&without_genres=$SOAP_GENRE_ID&with_genres=80,9648&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "CRIME", subtitle = "Dark crime sagas & investigative thrillers"))
+            feeds.add(FeedDef("Indian Sci-Fi & Mythology", appendApiKey("$BASE_URL/discover/movie?with_original_language=$allIndiaLangs&region=IN&with_genres=878,14&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "SCI-FI", subtitle = "Epic mythologies & speculative science fiction"))
             feeds
         } else {
             val feeds = mutableListOf<FeedDef>()
@@ -2174,50 +2416,57 @@ object TmdbBridge {
             val langParam = preset.originalLanguages?.let { "with_original_language=$it&" } ?: ""
             val regionParam = preset.regionCode?.let { "region=$it&" } ?: ""
 
-            feeds.add(FeedDef("Trending in $cleanName", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Top trending $cleanName releases"))
-            feeds.add(FeedDef("Popular $cleanName Movies", appendApiKey("$BASE_URL/discover/movie?${langParam}sort_by=popularity.desc&primary_release_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "MOVIES", subtitle = "Most watched $cleanName films"))
-            val streamingOttNetworks = "213|1024|3919|2739|3422|2590|4768|2162|3698|2235|3144|2420|2552"
+            feeds.add(FeedDef("Trending in $cleanName", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "SPOTLIGHT", subtitle = "Top trending $cleanName releases"))
+            feeds.add(FeedDef("Recently Released Movies", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=primary_release_date.desc&primary_release_date.gte=$recentStartStr&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "NEW MOVIES", subtitle = "Latest released $cleanName films"))
+            feeds.add(FeedDef("Recently Released Series", appendApiKey("$BASE_URL/discover/tv?${langParam}without_genres=$SOAP_GENRE_ID&sort_by=first_air_date.desc&first_air_date.gte=$recentStartStr&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "NEW SERIES", subtitle = "Latest $cleanName series premieres"))
+            feeds.add(FeedDef("Popular $cleanName Movies", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "MOVIES", subtitle = "Most watched $cleanName films"))
             if (preset.isIndianRegion) {
-                feeds.add(FeedDef("Popular $cleanName Web Series", appendApiKey("$BASE_URL/discover/tv?${langParam}with_networks=$streamingOttNetworks&without_genres=10766&sort_by=popularity.desc", apiKey), resolveLogos = true, eyebrow = "WEB SERIES", subtitle = "Top rated $cleanName OTT originals & web series"))
-                feeds.add(FeedDef("$cleanName Television Serials", appendApiKey("$BASE_URL/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=$todayStr", apiKey), resolveLogos = false, eyebrow = "TV SERIALS", subtitle = "Daily broadcast serials & television shows"))
+                feeds.add(FeedDef("Popular $cleanName Web Series", appendApiKey("$BASE_URL/discover/tv?${langParam}without_genres=$SOAP_GENRE_ID&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "WEB SERIES", subtitle = "Top rated $cleanName OTT originals & web series"))
+                feeds.add(FeedDef("$cleanName Television Serials", appendApiKey("$BASE_URL/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TV SERIALS", subtitle = "Daily broadcast serials & television shows"))
             } else {
-                feeds.add(FeedDef("Popular $cleanName Series", appendApiKey("$BASE_URL/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=$todayStr", apiKey), resolveLogos = true, eyebrow = "SERIES", subtitle = "Top rated $cleanName television & series"))
+                feeds.add(FeedDef("Popular $cleanName Series", appendApiKey("$BASE_URL/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = true, eyebrow = "SERIES", subtitle = "Top rated $cleanName television & series"))
             }
-            feeds.add(FeedDef("Upcoming $cleanName Releases", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.gt=$todayStr", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated $cleanName releases"))
-            feeds.add(FeedDef("Top Rated $cleanName Cinema", appendApiKey("$BASE_URL/discover/movie?${langParam}sort_by=vote_average.desc&vote_count.gte=20", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "Critically acclaimed $cleanName titles"))
-            feeds.add(FeedDef("$cleanName Action Blockbusters", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=28,12&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ACTION", subtitle = "Action & thrillers from $cleanName"))
-            feeds.add(FeedDef("$cleanName Thrillers & Suspense", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=53&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "THRILLER", subtitle = "Suspenseful mysteries & investigations"))
-            feeds.add(FeedDef("$cleanName Comedy Hits", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=35&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "COMEDY", subtitle = "Best comedies & lighthearted entertainment"))
-            feeds.add(FeedDef("$cleanName Romantic Stories", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=10749&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ROMANCE", subtitle = "Love & romantic relationships"))
-            feeds.add(FeedDef("$cleanName Drama", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=18&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "DRAMA", subtitle = "Powerful narratives & character drama"))
-            feeds.add(FeedDef("$cleanName Family Entertainment", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=10751&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "FAMILY", subtitle = "Entertaining stories for everyone"))
-            feeds.add(FeedDef("$cleanName Crime & Mystery", appendApiKey("$BASE_URL/discover/tv?${langParam}with_genres=80,9648&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "CRIME", subtitle = "Dark mysteries & detective cases"))
-            feeds.add(FeedDef("$cleanName Sci-Fi & Fantasy", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=878,14&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "SCI-FI", subtitle = "Speculative fiction & adventures"))
-            feeds.add(FeedDef("$cleanName Horror & Supernatural", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=27&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "HORROR", subtitle = "Spine-chilling terror & supernatural mysteries"))
-            feeds.add(FeedDef("$cleanName Adventure & Epic Stories", appendApiKey("$BASE_URL/discover/movie?${langParam}with_genres=12&sort_by=popularity.desc", apiKey), resolveLogos = false, eyebrow = "ADVENTURE", subtitle = "Exciting journeys & quest sagas"))
-            feeds.add(FeedDef("All-Time $cleanName Classics", appendApiKey("$BASE_URL/discover/movie?${langParam}sort_by=vote_count.desc&primary_release_date.lte=2021-01-01", apiKey), resolveLogos = false, eyebrow = "CLASSICS", subtitle = "Timeless cinematic masterworks"))
+            feeds.add(FeedDef("Upcoming $cleanName Releases", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=primary_release_date.asc&primary_release_date.gte=$tomorrowStr", apiKey), resolveLogos = false, eyebrow = "UPCOMING", subtitle = "Anticipated $cleanName releases"))
+            feeds.add(FeedDef("Top Rated $cleanName Cinema", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=vote_average.desc&vote_count.gte=20&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "TOP RATED", subtitle = "Critically acclaimed $cleanName titles"))
+            feeds.add(FeedDef("$cleanName Action Blockbusters", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=28,12&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ACTION", subtitle = "Action & thrillers from $cleanName"))
+            feeds.add(FeedDef("$cleanName Thrillers & Suspense", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=53&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "THRILLER", subtitle = "Suspenseful mysteries & investigations"))
+            feeds.add(FeedDef("$cleanName Comedy Hits", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=35&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "COMEDY", subtitle = "Best comedies & lighthearted entertainment"))
+            feeds.add(FeedDef("$cleanName Romantic Stories", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=10749&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ROMANCE", subtitle = "Love & romantic relationships"))
+            feeds.add(FeedDef("$cleanName Drama", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=18&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "DRAMA", subtitle = "Powerful narratives & character drama"))
+            feeds.add(FeedDef("$cleanName Family Entertainment", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=10751&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "FAMILY", subtitle = "Entertaining stories for everyone"))
+            feeds.add(FeedDef("$cleanName Crime & Mystery", appendApiKey("$BASE_URL/discover/tv?${langParam}with_genres=80,9648&sort_by=popularity.desc&first_air_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "CRIME", subtitle = "Dark mysteries & detective cases"))
+            feeds.add(FeedDef("$cleanName Sci-Fi & Fantasy", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=878,14&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "SCI-FI", subtitle = "Speculative fiction & adventures"))
+            feeds.add(FeedDef("$cleanName Horror & Supernatural", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=27&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "HORROR", subtitle = "Spine-chilling terror & supernatural mysteries"))
+            feeds.add(FeedDef("$cleanName Adventure & Epic Stories", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}with_genres=12&sort_by=popularity.desc&primary_release_date.lte=$resolvedToday", apiKey), resolveLogos = false, eyebrow = "ADVENTURE", subtitle = "Exciting journeys & quest sagas"))
+            feeds.add(FeedDef("All-Time $cleanName Classics", appendApiKey("$BASE_URL/discover/movie?${langParam}${regionParam}sort_by=vote_count.desc&primary_release_date.lte=2021-01-01", apiKey), resolveLogos = false, eyebrow = "CLASSICS", subtitle = "Timeless cinematic masterworks"))
             feeds
         }
     }
 
     /**
      * Fetches standard TMDB home catalog feeds concurrently for the Home Carousel and content rows.
-     * Uses memory cache to guarantee instant (< 50ms) catalog loads on repeat navigation.
+     * Keyed by region preset + local date so daily cutoffs stay fresh, and supports explicit cache bypass on refresh.
      */
     suspend fun fetchHomeCatalog(
         client: OkHttpClient,
         preset: ContentRegionPreset = activeRegionPreset,
-        apiKey: String = DEFAULT_API_KEY
+        apiKey: String = DEFAULT_API_KEY,
+        forceRefresh: Boolean = false
     ): List<CatalogRow> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        cachedHomeCatalog[preset.id]?.let { (cachedTime, list) ->
-            if (now - cachedTime < 15 * 60 * 1000L && list.isNotEmpty()) {
-                return@withContext list
-            }
-        }
-
-        val today = java.time.LocalDate.now()
+        val today = todayForPreset(preset, now)
         val todayStr = today.toString()
+        val cacheKey = "${preset.id}:$todayStr"
+
+        if (!forceRefresh) {
+            cachedHomeCatalog[cacheKey]?.let { (cachedTime, list) ->
+                if (now - cachedTime < HOME_CATALOG_CACHE_TTL_MS && list.isNotEmpty()) {
+                    return@withContext list
+                }
+            }
+        } else {
+            cachedHomeCatalog.remove(cacheKey)
+        }
 
         val coreFeeds = buildRegionalCoreFeeds(preset, todayStr, apiKey)
 
@@ -2244,7 +2493,9 @@ object TmdbBridge {
                             resolveLogos = feed.resolveLogos,
                             apiKey = apiKey,
                             eyebrow = feed.eyebrow,
-                            subtitle = feed.subtitle
+                            subtitle = feed.subtitle,
+                            forceRefresh = forceRefresh,
+                            preset = preset
                         )
                     }
                 }.awaitAll().filterNotNull()
@@ -2254,7 +2505,7 @@ object TmdbBridge {
         }
 
         if (result.isNotEmpty()) {
-            cachedHomeCatalog[preset.id] = Pair(now, result)
+            cachedHomeCatalog[cacheKey] = Pair(now, result)
         }
         result
     }
@@ -2266,17 +2517,22 @@ object TmdbBridge {
         client: OkHttpClient,
         offset: Int,
         limit: Int = 4,
-        apiKey: String = DEFAULT_API_KEY
+        apiKey: String = DEFAULT_API_KEY,
+        preset: ContentRegionPreset = activeRegionPreset,
+        forceRefresh: Boolean = false
     ): List<CatalogRow> = withContext(Dispatchers.IO) {
-        if (activeRegionPreset != ContentRegionPreset.GLOBAL) {
-            return@withContext emptyList()
-        }
         val targets = PROGRESSIVE_RAIL_DEFINITIONS.drop(offset).take(limit)
         if (targets.isEmpty()) return@withContext emptyList()
+        val regionSuffix = preset.regionCode?.let { "&region=$it" } ?: ""
         coroutineScope {
             targets.map { (title, url) ->
                 async {
-                    val fullUrl = appendApiKey(url, apiKey)
+                    val baseUrlWithRegion = if (regionSuffix.isNotEmpty() && url.contains("/discover/movie") && !url.contains("region=")) {
+                        "$url$regionSuffix"
+                    } else {
+                        url
+                    }
+                    val fullUrl = appendApiKey(baseUrlWithRegion, apiKey)
                     val eyebrow = deriveProgressiveEyebrow(title)
                     fetchCatalogRow(
                         client = client,
@@ -2286,7 +2542,9 @@ object TmdbBridge {
                         resolveLogos = false,
                         apiKey = apiKey,
                         eyebrow = eyebrow,
-                        subtitle = null
+                        subtitle = null,
+                        forceRefresh = forceRefresh,
+                        preset = preset
                     )
                 }
             }.awaitAll().filterNotNull()
@@ -2294,73 +2552,153 @@ object TmdbBridge {
     }
 
     /**
-     * Searches TMDB across both Movies and TV Shows, returning rich MediaItems for Search Cards.
+     * Searches TMDB across both Movies and TV Shows with pagination support.
      */
     suspend fun searchMulti(
         client: OkHttpClient,
         query: String,
         apiKey: String = DEFAULT_API_KEY,
-        region: String? = activeRegionPreset.regionCode
+        region: String? = activeRegionPreset.regionCode,
+        page: Int = 1
     ): List<MediaItem> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext emptyList()
         val encoded = URLEncoder.encode(clean, "UTF-8")
         val regionParam = region?.let { "&region=$it" } ?: ""
-        val url = appendApiKey("$BASE_URL/search/multi?query=$encoded&include_adult=false$regionParam", apiKey)
+        val safePage = page.coerceAtLeast(1)
+        val url = appendApiKey("$BASE_URL/search/multi?query=$encoded&include_adult=false$regionParam&page=$safePage", apiKey)
 
         try {
-            val req = Request.Builder().url(url).header("User-Agent", DEFAULT_USER_AGENT).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                val body = resp.body?.string() ?: return@withContext emptyList()
-                val root = json.parseToJsonElement(body).jsonObject
-                val resultsArr = root["results"]?.jsonArray ?: return@withContext emptyList()
+            val body = executeSingleFlightGet(client, url, forceNetwork = false) ?: return@withContext emptyList()
+            val root = json.parseToJsonElement(body).jsonObject
+            val resultsArr = root["results"]?.jsonArray ?: return@withContext emptyList()
+            val today = todayForPreset(activeRegionPreset)
 
-                val items = mutableListOf<MediaItem>()
-                for (elem in resultsArr) {
-                    val obj = elem.jsonObject
-                    val mediaTypeStr = obj["media_type"]?.jsonPrimitive?.contentOrNull
-                    if (mediaTypeStr == "person") continue
+            val items = mutableListOf<MediaItem>()
+            val seenKeys = HashSet<String>()
+            for (elem in resultsArr) {
+                val obj = elem.jsonObject
+                val mediaTypeStr = obj["media_type"]?.jsonPrimitive?.contentOrNull
+                if (mediaTypeStr == "person") continue
 
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
-                    val isTv = mediaTypeStr == "tv" || obj.containsKey("first_air_date") || obj.containsKey("name")
-                    val itemTitle = obj["title"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["name"]?.jsonPrimitive?.contentOrNull
-                        ?: continue
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+                val firstAir = obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+                val nameField = obj["name"]?.jsonPrimitive?.contentOrNull
+                val titleField = obj["title"]?.jsonPrimitive?.contentOrNull
+                val isTv = mediaTypeStr == "tv" || !firstAir.isNullOrBlank() || (!nameField.isNullOrBlank() && titleField.isNullOrBlank())
+                if (!seenKeys.add("${if (isTv) "tv" else "movie"}:$id")) continue
 
-                    val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
-                    val posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
-                    val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
-                    val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" } ?: posterUrl
+                val itemTitle = titleField ?: nameField ?: continue
+                val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
+                val posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w780$it" }
+                val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
+                val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" } ?: posterUrl
 
-                    val dateStr = obj["release_date"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["first_air_date"]?.jsonPrimitive?.contentOrNull
-                    val year = dateStr?.take(4)?.toIntOrNull()
-                    val vote = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
+                val dateStr = obj["release_date"]?.jsonPrimitive?.contentOrNull ?: firstAir
+                val year = dateStr?.take(4)?.toIntOrNull()
+                val vote = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
 
-                    val relStatus = resolveReleaseStatus(id, isTv, dateStr, null)
-                    items.add(
-                        MediaItem(
-                            id = id,
-                            title = itemTitle,
-                            url = "tmdb://$id",
-                            posterUrl = posterUrl,
-                            backdropUrl = backdropUrl,
-                            type = if (isTv) MediaType.TV_SERIES else MediaType.MOVIE,
-                            year = year,
-                            rating = vote?.let { String.format(Locale.US, "%.1f", it) },
-                            quality = "1080p",
-                            provider = "tmdb",
-                            releaseDate = dateStr,
-                            releaseStatus = relStatus
-                        )
+                val relStatus = resolveReleaseStatus(id, isTv, dateStr, null, today)
+                items.add(
+                    MediaItem(
+                        id = id,
+                        title = itemTitle,
+                        url = "tmdb://$id",
+                        posterUrl = posterUrl,
+                        backdropUrl = backdropUrl,
+                        type = if (isTv) MediaType.TV_SERIES else MediaType.MOVIE,
+                        year = year,
+                        rating = vote?.let { String.format(Locale.US, "%.1f", it) },
+                        quality = "1080p",
+                        provider = "tmdb",
+                        releaseDate = dateStr,
+                        releaseStatus = relStatus
                     )
-                }
-                items
+                )
             }
+            items
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    /**
+     * Fetches official regional watch providers (`/movie/{id}/watch/providers` or `/tv/{id}/watch/providers`).
+     * Supports deep-linking users to legitimate regional streaming services without scraping or DRM bypass.
+     */
+    suspend fun fetchWatchProviders(
+        client: OkHttpClient,
+        tmdbId: String,
+        isTv: Boolean,
+        regionCode: String = activeRegionPreset.regionCode ?: "IN",
+        apiKey: String = DEFAULT_API_KEY
+    ): WatchProviderInfo? = withContext(Dispatchers.IO) {
+        val cleanId = tmdbId.trim().removePrefix("tmdb:").removePrefix("tmdb/").substringBefore(':').substringBefore('/')
+        if (cleanId.isBlank() || cleanId.toIntOrNull() == null) return@withContext null
+        val endpoint = if (isTv) "tv" else "movie"
+        val normRegion = regionCode.uppercase(Locale.US).ifBlank { "US" }
+        val cacheKey = "$endpoint:$cleanId:$normRegion"
+        val now = System.currentTimeMillis()
+        watchProvidersCache[cacheKey]?.let { (cachedAt, info) ->
+            if (now - cachedAt < WATCH_PROVIDERS_CACHE_TTL_MS) return@withContext info
+        }
+
+        // Check if enriched details already parsed matching region providers
+        enrichedCache["$endpoint:$cleanId"]?.watchProviders?.takeIf {
+            it.regionCode.equals(normRegion, ignoreCase = true)
+        }?.let { existing ->
+            watchProvidersCache[cacheKey] = now to existing
+            return@withContext existing
+        }
+
+        val url = appendApiKey("$BASE_URL/$endpoint/$cleanId/watch/providers", apiKey)
+        val body = executeSingleFlightGet(client, url, forceNetwork = false) ?: return@withContext null
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@withContext null
+        val parsed = parseWatchProvidersFromPayload(root, normRegion) ?: return@withContext null
+        watchProvidersCache[cacheKey] = now to parsed
+        parsed
+    }
+
+    internal fun parseWatchProvidersFromPayload(
+        watchProvidersRoot: JsonObject,
+        preferredRegion: String
+    ): WatchProviderInfo? {
+        val resultsObj = watchProvidersRoot["results"]?.jsonObject ?: return null
+        val targetRegionKey = when {
+            resultsObj.containsKey(preferredRegion.uppercase(Locale.US)) -> preferredRegion.uppercase(Locale.US)
+            resultsObj.containsKey("IN") -> "IN"
+            resultsObj.containsKey("US") -> "US"
+            else -> resultsObj.keys.firstOrNull()
+        } ?: return null
+        val regionObj = resultsObj[targetRegionKey]?.jsonObject ?: return null
+
+        fun parseList(key: String): List<WatchProviderOption> {
+            val arr = regionObj[key]?.jsonArray ?: return emptyList()
+            return arr.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = obj["provider_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                val name = obj["provider_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val logoPath = obj["logo_path"]?.jsonPrimitive?.contentOrNull
+                val priority = obj["display_priority"]?.jsonPrimitive?.intOrNull ?: 999
+                WatchProviderOption(
+                    providerId = id,
+                    providerName = name,
+                    logoUrl = logoPath?.let { "https://image.tmdb.org/t/p/w185$it" },
+                    displayPriority = priority
+                )
+            }.sortedBy { it.displayPriority }
+        }
+
+        val info = WatchProviderInfo(
+            regionCode = targetRegionKey,
+            link = regionObj["link"]?.jsonPrimitive?.contentOrNull,
+            flatrate = parseList("flatrate"),
+            free = parseList("free"),
+            ads = parseList("ads"),
+            rent = parseList("rent"),
+            buy = parseList("buy")
+        )
+        return if (info.hasAnyOptions || !info.link.isNullOrBlank()) info else null
     }
 
     /**

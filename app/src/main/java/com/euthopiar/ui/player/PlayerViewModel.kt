@@ -319,10 +319,13 @@ class PlayerViewModel(
     private val _currentSubtitleText = MutableStateFlow<String?>(null)
     val currentSubtitleText: StateFlow<String?> = _currentSubtitleText.asStateFlow()
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
+    private val httpClient = com.euthopiar.core.network.PlayerPlaybackNetworking.baseClient
+
+    private var userBufferMb: Int = 50
+    private var userHwAccel: Boolean = true
+    private var userAudioPassthrough: Boolean = false
+
+    private val streamingHttpClient = com.euthopiar.core.network.PlayerPlaybackNetworking.playbackHttpClient
 
     private val webViewCookieJar = WebViewCookieJar()
 
@@ -336,14 +339,19 @@ class PlayerViewModel(
     private var loadedEpisodes: List<EpisodeItem> = emptyList()
     private var streamResult: StreamResult? = null
 
-    private val streamingHttpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .retryOnConnectionFailure(true)
-        .build()
+    private fun reportPlaybackTelemetry(
+        errorType: String,
+        provider: String,
+        errorCode: String,
+        details: String
+    ) {
+        val state = _uiState.value
+        val title = state.mediaTitle.ifBlank { currentMediaId ?: "Unknown" }
+        val mediaId = currentMediaId.orEmpty()
+        runCatching {
+            onPlaybackFailure?.invoke(errorType, title, mediaId, provider, errorCode, details)
+        }
+    }
 
     @Volatile
     private var lastReportedTracks: Tracks? = null
@@ -364,26 +372,52 @@ class PlayerViewModel(
     private var transientIoRetryCount: Int = 0
     private var bufferingWatchdogJob: Job? = null
 
-    private fun startBufferingWatchdog(timeoutMs: Long = 25_000L) {
+    private fun startBufferingWatchdog(timeoutMs: Long = 35_000L) {
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogJob = viewModelScope.launch {
             delay(timeoutMs)
             if (_uiState.value.isBuffering || _uiState.value.isLoading) {
-                val serverName = _uiState.value.selectedServer?.serverName ?: "Selected server"
+                val curServer = _uiState.value.selectedServer
+                val serverName = curServer?.serverName ?: "Selected server"
                 android.util.Log.e("PlayerViewModel", "Buffering watchdog: $serverName connection timed out after ${timeoutMs}ms")
                 try {
-                    exoPlayer?.stop()
+                    com.euthopiar.ui.player.sequential.SequentialStreamManager.releaseActiveSession()
                 } catch (_: Throwable) {}
-                _uiState.update {
-                    it.copy(
-                        isBuffering = false,
-                        isLoading = false,
-                        isPlaying = false,
-                        playerState = PlaybackMachineState.FAILED,
-                        userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
-                        errorMessage = "$serverName timed out. Please choose another server from the servers list.",
-                        activeSidePanel = PlayerSidePanelType.SOURCES
+                val streamUrl = curServer?.streamSource?.url
+                if (!streamUrl.isNullOrBlank()) {
+                    com.euthopiar.core.streams.StreamsRepository.recordFailedStream(
+                        urlOrId = streamUrl,
+                        reason = "Buffering timeout after ${timeoutMs}ms"
                     )
+                }
+                reportPlaybackTelemetry(
+                    errorType = "Buffering Timeout",
+                    provider = serverName,
+                    errorCode = "BUFFERING_TIMEOUT_${timeoutMs}MS",
+                    details = "$serverName timed out waiting for playback buffer after ${timeoutMs}ms"
+                )
+                if (!userExplicitServerSelection && _uiState.value.smartFailoverEnabled && failedServerIds.size < 5) {
+                    val timeoutError = PlaybackException(
+                        "$serverName timed out after ${timeoutMs}ms",
+                        java.net.SocketTimeoutException("Buffering watchdog timeout"),
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                    )
+                    fallbackToNextServer(curServer, timeoutError)
+                } else {
+                    try {
+                        exoPlayer?.stop()
+                    } catch (_: Throwable) {}
+                    _uiState.update {
+                        it.copy(
+                            isBuffering = false,
+                            isLoading = false,
+                            isPlaying = false,
+                            playerState = PlaybackMachineState.FAILED,
+                            userError = com.euthopiar.ui.util.UserError.SourceUnavailable,
+                            errorMessage = "$serverName timed out. Please choose another server from the servers list.",
+                            activeSidePanel = PlayerSidePanelType.SOURCES
+                        )
+                    }
                 }
             }
         }
@@ -559,6 +593,21 @@ class PlayerViewModel(
             }
         }
         viewModelScope.launch {
+            preferencesRepository.playbackBufferSizeMb.collect { mb ->
+                userBufferMb = mb
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.hardwareAccelerationEnabled.collect { enabled ->
+                userHwAccel = enabled
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.audioPassthroughEnabled.collect { enabled ->
+                userAudioPassthrough = enabled
+            }
+        }
+        viewModelScope.launch {
             preferencesRepository.defaultQuality.collect { q ->
                 userDefaultQuality = q
             }
@@ -668,34 +717,10 @@ class PlayerViewModel(
     private fun initExoPlayer() {
         val context = getApplication<Application>()
 
-        val bufferMb = kotlinx.coroutines.runBlocking {
-            try {
-                preferencesRepository.playbackBufferSizeMb.first()
-            } catch (_: Throwable) {
-                50
-            }
-        }
-        val hwAccel = kotlinx.coroutines.runBlocking {
-            try {
-                preferencesRepository.hardwareAccelerationEnabled.first()
-            } catch (_: Throwable) {
-                true
-            }
-        }
-        val audioPassthrough = kotlinx.coroutines.runBlocking {
-            try {
-                preferencesRepository.audioPassthroughEnabled.first()
-            } catch (_: Throwable) {
-                false
-            }
-        }
-        val seekSeconds = kotlinx.coroutines.runBlocking {
-            try {
-                preferencesRepository.seekIntervalSeconds.first()
-            } catch (_: Throwable) {
-                10
-            }
-        }
+        val bufferMb = userBufferMb
+        val hwAccel = userHwAccel
+        val audioPassthrough = userAudioPassthrough
+        val seekSeconds = _uiState.value.seekIntervalSeconds
 
         // Clamp buffer size based on user setting and device memory to prevent OOM on lower-RAM devices
         val actManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -1016,7 +1041,17 @@ class PlayerViewModel(
                         if (deferredSeek != null && deferredSeek > 0L) {
                             pendingDeferredSeekMs = null
                             player.seekTo(deferredSeek)
-                            _uiState.update { it.copy(isBuffering = true, currentPositionMs = deferredSeek, playerState = PlaybackMachineState.BUFFERING) }
+                            val resolvedDuration = player.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    isBuffering = true,
+                                    errorMessage = null,
+                                    currentPositionMs = deferredSeek,
+                                    durationMs = resolvedDuration,
+                                    playerState = PlaybackMachineState.BUFFERING
+                                )
+                            }
                             return
                         }
 
@@ -1710,6 +1745,12 @@ class PlayerViewModel(
                     activeSidePanel = PlayerSidePanelType.SOURCES
                 )
             }
+            reportPlaybackTelemetry(
+                errorType = "Playback Failure",
+                provider = currentServer?.serverName ?: "Unknown",
+                errorCode = error.errorCodeName,
+                details = readableError
+            )
             return
         }
         if (!_uiState.value.smartFailoverEnabled) {
@@ -1723,6 +1764,12 @@ class PlayerViewModel(
                     errorMessage = null
                 )
             }
+            reportPlaybackTelemetry(
+                errorType = "Playback Failure",
+                provider = currentServer?.serverName ?: "Unknown",
+                errorCode = error.errorCodeName,
+                details = error.message ?: "Smart failover disabled"
+            )
             return
         }
         if (currentServer != null) {
@@ -1745,6 +1792,12 @@ class PlayerViewModel(
                     activeSidePanel = PlayerSidePanelType.SOURCES
                 )
             }
+            reportPlaybackTelemetry(
+                errorType = "Playback Failure",
+                provider = currentServer?.serverName ?: "Multiple Providers",
+                errorCode = error.errorCodeName,
+                details = "Circuit breaker triggered after ${failedServerIds.size} failed sources: ${error.message ?: error.errorCodeName}"
+            )
             return
         }
         val prefHeight = minOf(sortPrefHeight, 1080)
@@ -1828,7 +1881,8 @@ class PlayerViewModel(
         episode: Int? = null,
         year: Int? = null,
         selectedServerId: String? = null,
-        selectedStreamUrl: String? = null
+        selectedStreamUrl: String? = null,
+        allowAutoSourceResolution: Boolean = false
     ) {
         val sessionToken = currentPlaybackSessionToken.incrementAndGet()
         val isTv = (type == MediaType.TV_SERIES || type == MediaType.ANIME) && type != MediaType.LIVE_TV
@@ -2231,7 +2285,7 @@ class PlayerViewModel(
                     startBufferingWatchdog()
                     playStreamSource(directStreamSource, directStreamSource.subtitles, seekToPosition = resumePosition, sessionToken = sessionToken)
                 }
-            } else {
+            } else if (!allowAutoSourceResolution) {
                 android.util.Log.w("PlayerViewModel", "Direct play without selected source is completely blocked. Requiring user source selection.")
                 withContext(Dispatchers.Main) {
                     _uiState.update {
@@ -2244,6 +2298,8 @@ class PlayerViewModel(
                     }
                 }
                 return@launch
+            } else {
+                android.util.Log.i("PlayerViewModel", "Auto-resolving stream source for $targetEpisodeData ($type)")
             }
 
             _uiState.update { it.copy(isSearchingStreams = true) }
@@ -5582,6 +5638,10 @@ class PlayerViewModel(
             val seekTarget = pendingSeekTargetMs ?: newPos
             pendingSeekTargetMs = null
             player.seekTo(seekTarget)
+            if (player.playbackState == Player.STATE_READY) {
+                com.euthopiar.ui.player.session.PlaybackSessionManager.getInstance().onSeekCompleted(seekTarget)
+                _uiState.update { it.copy(isBuffering = false) }
+            }
         }
     }
 
@@ -5719,7 +5779,8 @@ class PlayerViewModel(
             title = _uiState.value.mediaTitle,
             epTitle = nextEp.title,
             season = nextEp.seasonNumber,
-            episode = nextEp.episodeNumber
+            episode = nextEp.episodeNumber,
+            allowAutoSourceResolution = true
         )
     }
 
@@ -5738,7 +5799,8 @@ class PlayerViewModel(
             title = _uiState.value.mediaTitle,
             epTitle = prevEp.title,
             season = prevEp.seasonNumber,
-            episode = prevEp.episodeNumber
+            episode = prevEp.episodeNumber,
+            allowAutoSourceResolution = true
         )
     }
 
@@ -5921,7 +5983,8 @@ class PlayerViewModel(
             title = _uiState.value.mediaTitle,
             epTitle = episode.title,
             season = episode.seasonNumber,
-            episode = episode.episodeNumber
+            episode = episode.episodeNumber,
+            allowAutoSourceResolution = true
         )
     }
 
@@ -5944,7 +6007,8 @@ class PlayerViewModel(
                 title = _uiState.value.mediaTitle,
                 epTitle = _uiState.value.episodeTitle,
                 season = _uiState.value.seasonNumber,
-                episode = _uiState.value.episodeNumber
+                episode = _uiState.value.episodeNumber,
+                allowAutoSourceResolution = true
             )
         }
     }
@@ -5960,6 +6024,7 @@ class PlayerViewModel(
                     val nowMs = System.currentTimeMillis()
 
                     if (_uiState.value.smartFailoverEnabled && isBuffering && !_uiState.value.isLoading) {
+                        run failoverCheck@{
                         continuousPlayTimeMs = 0L
                         val curServer = _uiState.value.selectedServer
                         val urlLower = curServer?.streamSource?.url?.lowercase().orEmpty()
@@ -5985,7 +6050,7 @@ class PlayerViewModel(
                         if (sessionMgr.isSourceSwitchingForbidden() || sessionMgr.isSeeking || (hasStartedPlayback && videoFrameRendered)) {
                             // Seeking, buffering, playback position changes, and temporary network delays must NOT trigger source failover.
                             bufferingStallStartTime = null
-                            return@let
+                            return@failoverCheck
                         }
                         if (startTime == null) {
                             bufferingStallStartTime = nowMs
@@ -6014,7 +6079,7 @@ class PlayerViewModel(
                                 android.util.Log.w("PlayerViewModel", "Dead swarm detected at ${elapsedMs}ms (0 peers, 0 seeds). Triggering circuit breaker failover.")
                                 bufferingStallStartTime = null
                                 triggerFailover("Dead torrent swarm (no seeds or peers)")
-                                return@let
+                                return@failoverCheck
                             }
 
                             // Fast-failover zero-byte circuit breaker for non-torrent streams:
@@ -6025,7 +6090,7 @@ class PlayerViewModel(
                                 android.util.Log.w("PlayerViewModel", "Zero-byte non-torrent stream detected after full grace period (${elapsedMs}ms) on ${curServer?.serverName}. Triggering failover.")
                                 bufferingStallStartTime = null
                                 triggerFailover("No data received from source")
-                                return@let
+                                return@failoverCheck
                             }
 
                             // Velocity / Swarm ramp-up check every 1s
@@ -6087,6 +6152,7 @@ class PlayerViewModel(
                                     }
                                 }
                             }
+                        }
                         }
                     } else if (!_uiState.value.smartFailoverEnabled || player.playbackState == Player.STATE_READY || player.isPlaying) {
                         bufferingStallStartTime = null
@@ -6457,9 +6523,7 @@ class PlayerViewModel(
         val remaining = duration - pos
         if (remaining in 1L..35_000L) {
             val nextEp = _uiState.value.upNextEpisode ?: getNextEpisode() ?: return
-            val countdownTotal = try {
-                kotlinx.coroutines.runBlocking { preferencesRepository.countdownNextEpisodeSeconds.first() }
-            } catch (_: Throwable) { 10 }
+            val countdownTotal = _uiState.value.upNextCountdownSeconds.coerceAtLeast(3)
             _uiState.update {
                 it.copy(
                     showUpNextCard = true,
@@ -7305,5 +7369,10 @@ class PlayerViewModel(
     override fun onCleared() {
         onExitPlayer()
         super.onCleared()
+    }
+
+    companion object {
+        @Volatile
+        var onPlaybackFailure: ((errorType: String, mediaTitle: String, mediaId: String, provider: String, errorCode: String, details: String) -> Unit)? = null
     }
 }

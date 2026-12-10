@@ -221,10 +221,21 @@ class HomeViewModel(
     val recentlyAddedMovies: StateFlow<List<MediaItem>> =
         _uiState.map { state ->
             if (state is HomeUiState.Success) {
-                state.catalogRows.flatMap { it.items }
+                val recentRows = state.catalogRows.filter {
+                    it.title.contains("Recently Released", ignoreCase = true)
+                }
+                val pool = if (recentRows.isNotEmpty()) {
+                    recentRows.flatMap { it.items }
+                } else {
+                    state.catalogRows.flatMap { it.items }
+                }
+                pool.asSequence()
                     .filter { classifyItem(it, "") == HomeFilterTab.MOVIES }
+                    .filterNot { it.releaseStatus == com.euthopiar.core.model.ReleaseStatus.UPCOMING }
                     .distinctBy { it.id }
+                    .sortedByDescending { com.euthopiar.core.util.TmdbBridge.parseIsoLocalDate(it.releaseDate) ?: java.time.LocalDate.MIN }
                     .take(20)
+                    .toList()
             } else {
                 emptyList()
             }
@@ -246,32 +257,41 @@ class HomeViewModel(
         }
     }
 
-    /**
-     * Deduplicates items across the first [maxRows] catalog rows among themselves.
-     * Subsequent rows (index >= maxRows) are preserved untouched to avoid starving genre rails.
-     */
-    private fun deduplicateProminentCatalogItems(rows: List<CatalogRow>, maxRows: Int = 3): List<CatalogRow> {
+    private fun deduplicateProminentCatalogItems(rows: List<CatalogRow>, maxRows: Int = Int.MAX_VALUE): List<CatalogRow> {
         if (rows.isEmpty()) return rows
         val seenIds = HashSet<String>()
         val seenTitles = HashSet<String>()
 
         fun normTitle(t: String): String = t.lowercase().filter { it.isLetterOrDigit() }
-        fun normId(id: String): String = id.trim().removePrefix("movie_").removePrefix("tv_")
+        fun normId(id: String): String = id.trim().removePrefix("tmdb:").removePrefix("tmdb/").removePrefix("movie_").removePrefix("tv_")
 
-        return rows.mapIndexed { index, row ->
-            if (index < maxRows) {
+        return rows.mapIndexedNotNull { index, row ->
+            val isUpcomingRow = row.title.contains("Upcoming", ignoreCase = true)
+            if (isUpcomingRow) {
+                // Keep Upcoming strictly separate from released rows without dropping its own items on released dedup
+                val localSeen = HashSet<String>()
+                val uniqueUpcoming = row.items.filter { item ->
+                    localSeen.add("${item.type}:${normId(item.id)}")
+                }
+                if (uniqueUpcoming.isNotEmpty()) row.copy(items = uniqueUpcoming) else null
+            } else if (index < maxRows) {
                 val uniqueItems = row.items.filter { item ->
+                    if (item.releaseStatus == com.euthopiar.core.model.ReleaseStatus.UPCOMING) {
+                        return@filter false
+                    }
                     val cleanId = normId(item.id)
                     val cleanTitle = normTitle(item.title)
-                    val isDup = (cleanId.isNotEmpty() && cleanId in seenIds) ||
-                            (cleanTitle.isNotEmpty() && cleanTitle in seenTitles)
+                    val idKey = if (cleanId.isNotEmpty()) "${item.type}:$cleanId" else ""
+                    val titleKey = if (cleanTitle.isNotEmpty()) "${item.type}:$cleanTitle:${item.year ?: ""}" else ""
+                    val isDup = (idKey.isNotEmpty() && idKey in seenIds) ||
+                        (titleKey.isNotEmpty() && titleKey in seenTitles)
                     if (!isDup) {
-                        if (cleanId.isNotEmpty()) seenIds.add(cleanId)
-                        if (cleanTitle.isNotEmpty()) seenTitles.add(cleanTitle)
+                        if (idKey.isNotEmpty()) seenIds.add(idKey)
+                        if (titleKey.isNotEmpty()) seenTitles.add(titleKey)
                         true
                     } else false
                 }
-                if (uniqueItems.size >= 3) row.copy(items = uniqueItems) else row
+                if (uniqueItems.isNotEmpty()) row.copy(items = uniqueItems) else null
             } else {
                 row
             }
@@ -417,6 +437,7 @@ class HomeViewModel(
             _isRefreshing.value = true
             try {
                 AppSessionManager.increment()
+                com.euthopiar.core.util.TmdbBridge.clearHomeCatalogCache()
                 fetchCatalog(isPullToRefresh = true)
             } finally {
                 _isRefreshing.value = false
@@ -465,18 +486,23 @@ class HomeViewModel(
         if (!isPullToRefresh && rawCatalogRows.isEmpty()) {
             _uiState.value = HomeUiState.Loading
         }
-        progressiveOffset = 0
+        val activeRegionSnapshot = com.euthopiar.core.util.TmdbBridge.activeRegionPreset
+        progressiveOffset = if (activeRegionSnapshot == com.euthopiar.core.model.ContentRegionPreset.GLOBAL) {
+            com.euthopiar.core.util.TmdbBridge.PROGRESSIVE_RAIL_DEFINITIONS.size
+        } else {
+            0
+        }
         hasMoreRails = true
 
         try {
             // 1. Fetch entire home catalog rows with graceful polling for startup plugin readiness
-            var rows = repository.getHomeCatalog()
+            var rows = repository.getHomeCatalog(forceRefresh = isPullToRefresh)
             var attempts = 0
             while (rows.isEmpty() && attempts < 6) {
                 delay(500)
                 if (!coroutineContext.isActive) return
                 attempts++
-                rows = repository.getHomeCatalog()
+                rows = repository.getHomeCatalog(forceRefresh = isPullToRefresh)
             }
             if (!coroutineContext.isActive) return
 
@@ -508,6 +534,7 @@ class HomeViewModel(
 
                 val heroSourceRows = rows.take(pinnedCoreCount).ifEmpty { rows }
                 val rawCandidates = heroSourceRows.flatMap { it.items }
+                    .filterNot { it.releaseStatus == com.euthopiar.core.model.ReleaseStatus.UPCOMING }
                     .filter { !it.backdropUrl.isNullOrBlank() || !it.posterUrl.isNullOrBlank() }
                     .distinctBy { it.id }
 
@@ -585,15 +612,15 @@ class HomeViewModel(
                 }
 
                 val distinctRowHeaders = deduplicateCatalogRows(enrichedRows)
-                rawCatalogRows = deduplicateProminentCatalogItems(distinctRowHeaders, maxRows = 3)
+                rawCatalogRows = deduplicateProminentCatalogItems(distinctRowHeaders)
                 rawHeroItems = heroItems
 
                 // Compute bulletproof self-pruning tabs
-                val allItems = enrichedRows.flatMap { it.items }
+                val allItems = rawCatalogRows.flatMap { it.items }
                 val hasMovies = allItems.any { classifyItem(it, "") == HomeFilterTab.MOVIES }
                 val hasTv = allItems.any { classifyItem(it, "") == HomeFilterTab.TV_SHOWS }
                 val hasAnime = allItems.any { classifyItem(it, "") == HomeFilterTab.ANIME }
-                val hasTrending = enrichedRows.any {
+                val hasTrending = rawCatalogRows.any {
                     val t = it.title.lowercase()
                     t.contains("trend") || t.contains("popular") || t.contains("featured") || t.contains("top")
                 }
@@ -609,14 +636,14 @@ class HomeViewModel(
                     _selectedTab.value = HomeFilterTab.ALL
                 }
 
-                val rowsMap = computedTabs.associateWith { tab -> filterRowsForTab(tab, enrichedRows) }
-                val filtered = rowsMap[_selectedTab.value] ?: filterRowsForTab(_selectedTab.value, enrichedRows)
+                val rowsMap = computedTabs.associateWith { tab -> filterRowsForTab(tab, rawCatalogRows) }
+                val filtered = rowsMap[_selectedTab.value] ?: filterRowsForTab(_selectedTab.value, rawCatalogRows)
 
                 if (!coroutineContext.isActive) return
                 // 6. Emit Success IMMEDIATELY so the home feed appears instantaneously
                 _uiState.value = HomeUiState.Success(
                     heroItems = heroItems,
-                    catalogRows = enrichedRows,
+                    catalogRows = rawCatalogRows,
                     availableTabs = computedTabs,
                     filteredRows = filtered,
                     rowsByTab = rowsMap

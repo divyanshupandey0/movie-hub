@@ -2,6 +2,7 @@ package com.euthopiar.ui.settings.pages
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -15,19 +16,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +54,11 @@ import com.euthopiar.ui.settings.components.*
 import com.euthopiar.ui.theme.AppFontFamily
 import com.euthopiar.ui.theme.EuthopiarMotionTokens
 import com.euthopiar.ui.theme.LocalReduceMotion
+
+object MovieHubLinks {
+    const val OFFICIAL_WEBSITE_URL = "https://moviehubin.vercel.app/"
+    const val OFFICIAL_TELEGRAM_URL = "https://t.me/movie_hub_officialll"
+}
 
 /**
  * Redesigned "About MOVIE HUB" Settings Screen.
@@ -68,6 +80,11 @@ fun AboutSettingsPage(
 ) {
     val context = LocalContext.current
     val reduceMotion = LocalReduceMotion.current
+    val preferencesRepository = remember(context) {
+        com.euthopiar.data.preferences.PreferencesRepository.getInstance(context)
+    }
+    val coroutineScope = rememberCoroutineScope()
+    val diagnosticReportingEnabled by preferencesRepository.diagnosticErrorReportingEnabled.collectAsState(initial = false)
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
 
@@ -81,8 +98,14 @@ fun AboutSettingsPage(
     }
 
     fun openUrl(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        context.startActivity(intent)
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
+        }
     }
 
     SettingsScaffold(
@@ -179,7 +202,54 @@ fun AboutSettingsPage(
             }
         }
 
-        // Section 1: Community & Source
+        // Section 1: Official Links
+        OpenSettingsSectionHeader(title = "Official Links")
+
+        OpenSettingsRow(
+            title = "Official Website",
+            subtitle = "moviehubin.vercel.app \u00B7 News, APK downloads & guides",
+            titleBadge = {
+                Icon(
+                    imageVector = Icons.Outlined.Language,
+                    contentDescription = null,
+                    tint = Color(0xFFFF453A),
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            onClick = { openUrl(MovieHubLinks.OFFICIAL_WEBSITE_URL) },
+            trailingContent = {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = SettingsTokens.TextWhite42,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        )
+
+        OpenSettingsRow(
+            title = "Official Telegram Group",
+            subtitle = "t.me/movie_hub_officialll \u00B7 Community support & announcements",
+            titleBadge = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = null,
+                    tint = Color(0xFF38BDF8),
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            onClick = { openUrl(MovieHubLinks.OFFICIAL_TELEGRAM_URL) },
+            trailingContent = {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = SettingsTokens.TextWhite42,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        )
+
+        // Section 2: Community & Source
         OpenSettingsSectionHeader(title = "Community & Source")
 
         OpenSettingsRow(
@@ -237,7 +307,7 @@ fun AboutSettingsPage(
 
         OpenSettingsRow(
             title = "Privacy Architecture",
-            subtitle = "Zero-telemetry, on-device encrypted keys, no central logs",
+            subtitle = "Zero-telemetry by default, on-device encrypted keys",
             onClick = { showPrivacyDialog = true },
             trailingContent = {
                 Icon(
@@ -247,6 +317,26 @@ fun AboutSettingsPage(
                     modifier = Modifier.size(16.dp)
                 )
             }
+        )
+
+        OpenSettingsToggleRow(
+            title = "Diagnostic Error Reporting",
+            subtitle = "Opt-in to send anonymized crash, TMDB & playback failure reports to our support Telegram group",
+            titleBadge = {
+                Icon(
+                    imageVector = Icons.Outlined.BugReport,
+                    contentDescription = null,
+                    tint = SettingsTokens.TextWhite54,
+                    modifier = Modifier.size(15.dp)
+                )
+            },
+            checked = diagnosticReportingEnabled,
+            onCheckedChange = { enabled ->
+                coroutineScope.launch {
+                    preferencesRepository.setDiagnosticErrorReportingEnabled(enabled)
+                }
+            },
+            hazeState = hazeState
         )
 
         // Section 2: Engine & Build Stack

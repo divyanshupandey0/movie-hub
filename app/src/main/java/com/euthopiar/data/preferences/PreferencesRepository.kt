@@ -183,6 +183,9 @@ class PreferencesRepository private constructor(private val context: Context) {
         val SUPABASE_SYNC_WATCHLIST = booleanPreferencesKey("supabase_sync_watchlist")
         val SUPABASE_SYNC_PLAYLISTS = booleanPreferencesKey("supabase_sync_playlists")
         val SUPABASE_SYNC_SETTINGS = booleanPreferencesKey("supabase_sync_settings")
+
+        // 1.7 Opt-In Diagnostic Error Reporting
+        val DIAGNOSTIC_ERROR_REPORTING_ENABLED = booleanPreferencesKey("diagnostic_error_reporting_enabled")
     }
     val dohProvider: Flow<String> = context.preferencesDataStore.data
         .catch { exception ->
@@ -1071,6 +1074,21 @@ class PreferencesRepository private constructor(private val context: Context) {
         }
     }
 
+    val diagnosticErrorReportingEnabled: Flow<Boolean> = context.preferencesDataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { preferences ->
+            preferences[PreferencesKeys.DIAGNOSTIC_ERROR_REPORTING_ENABLED] ?: false
+        }
+        .distinctUntilChanged()
+
+    suspend fun setDiagnosticErrorReportingEnabled(enabled: Boolean) {
+        context.preferencesDataStore.edit { preferences ->
+            preferences[PreferencesKeys.DIAGNOSTIC_ERROR_REPORTING_ENABLED] = enabled
+        }
+    }
+
     val autoCheckUpdates: Flow<Boolean> = context.preferencesDataStore.data
         .catch { exception ->
             if (exception is IOException) emit(emptyPreferences()) else throw exception
@@ -1515,6 +1533,7 @@ class PreferencesRepository private constructor(private val context: Context) {
             settings["content_region_preset"]?.let { presetId ->
                 prefs[PreferencesKeys.CONTENT_REGION_PRESET] = presetId
                 com.euthopiar.core.util.TmdbBridge.activeRegionPreset = ContentRegionPreset.fromId(presetId)
+                com.euthopiar.core.util.TmdbBridge.clearHomeCatalogCache()
             }
             settings["amoled_mode"]?.toBooleanStrictOrNull()?.let { prefs[PreferencesKeys.AMOLED_MODE] = it }
             settings["default_quality"]?.let { prefs[PreferencesKeys.DEFAULT_QUALITY] = it }

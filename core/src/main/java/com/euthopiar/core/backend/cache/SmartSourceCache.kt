@@ -94,8 +94,11 @@ class SmartSourceCache private constructor() {
                 responseCache.remove(key)
                 return null
             }
-            // Filter out any sources that have failed since caching
-            val validSources = entry.value.sources.filter { it.url !in failedUrls }
+            // Filter out any sources that have failed or whose signed URL has expired since caching
+            val validSources = entry.value.sources.filter { src ->
+                src.url !in failedUrls &&
+                    !com.euthopiar.core.provider.StreamingSourceManager.isSignedUrlExpired(src.url)
+            }
             if (validSources.isEmpty() && entry.value.sources.isNotEmpty()) {
                 responseCache.remove(key)
                 return null

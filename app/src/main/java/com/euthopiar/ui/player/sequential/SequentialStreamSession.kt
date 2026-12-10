@@ -14,6 +14,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.min
@@ -327,7 +328,10 @@ class SequentialStreamSession(
 
                     // Ensure response headers and initial data have arrived before returning 0L
                     if (highWaterMark == 0L && !isEof) {
-                        dataArrived.await()
+                        val signaled = dataArrived.await(20L, TimeUnit.SECONDS)
+                        if (!signaled && highWaterMark == 0L && !isEof && !isClosed) {
+                            throw IOException("Timed out waiting for initial sequential stream data (20s)")
+                        }
                         continue
                     }
 
@@ -363,7 +367,10 @@ class SequentialStreamSession(
                         speedBytesPerSec = 0L
                     )
 
-                    dataArrived.await()
+                    val signaled = dataArrived.await(20L, TimeUnit.SECONDS)
+                    if (!signaled && !isEof && !isClosed && highWaterMark < requestedOffset) {
+                        throw IOException("Timed out fast-forwarding sequential stream to offset $requestedOffset")
+                    }
                 }
                 throw IOException("Sequential stream session closed")
             } finally {

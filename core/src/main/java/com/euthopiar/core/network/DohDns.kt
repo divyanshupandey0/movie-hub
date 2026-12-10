@@ -311,10 +311,19 @@ private object ForceCacheInterceptor : Interceptor {
         val req = chain.request()
         val resp = chain.proceed(req)
         val host = req.url.host
-        if (req.method != "GET" || (host != "api.themoviedb.org" && host != "euthopiar-vault.sehgalvansh716.workers.dev") || !resp.isSuccessful) return resp
+        if (req.method != "GET" || (host != "api.themoviedb.org" && host != "euthopiar-vault.sehgalvansh716.workers.dev") || !resp.isSuccessful) {
+            return resp
+        }
+        val reqCacheControl = req.header("Cache-Control").orEmpty().lowercase()
+        if (reqCacheControl.contains("no-cache") || reqCacheControl.contains("no-store") || reqCacheControl.contains("max-age=0")) {
+            return resp.newBuilder()
+                .removeHeader("Pragma")
+                .header("Cache-Control", "no-store")
+                .build()
+        }
         return resp.newBuilder()
             .removeHeader("Pragma")
-            .header("Cache-Control", "public, max-age=600, stale-while-revalidate=86400")
+            .header("Cache-Control", "public, max-age=180")
             .build()
     }
 }

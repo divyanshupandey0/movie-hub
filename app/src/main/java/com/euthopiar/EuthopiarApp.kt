@@ -35,6 +35,7 @@ class EuthopiarApp : Application(), SingletonImageLoader.Factory {
         DohDns.initHttpCache(cacheDir)
         com.euthopiar.core.cache.SmartCacheManager.getInstance().initialize(this)
         com.euthopiar.ui.player.sequential.SequentialStreamManager.cleanOrphanedCache(this)
+        com.euthopiar.data.diagnostics.TelegramErrorReporter.install(this)
 
         // Synchronously initialize JsPluginStorage, AddonRepository, P2P engine, and StreamingSourceManager instances
         com.euthopiar.core.js.JsPluginStorage.getInstance(this)
@@ -49,6 +50,9 @@ class EuthopiarApp : Application(), SingletonImageLoader.Factory {
 
         // Asynchronous non-blocking background provider initialization
         com.euthopiar.core.provider.initialization.BackgroundProviderInitializer.getInstance().startBackgroundInitialization(this)
+
+        // Initialize Google Mobile Ads SDK once in background when banner ads are enabled
+        com.euthopiar.ads.MovieHubAdManager.getInstance(this).initializeIfEnabled()
 
         // Initialize plugins, prefetch DNS, and restore default selected provider across restarts
         CoroutineScope(Dispatchers.IO).launch {

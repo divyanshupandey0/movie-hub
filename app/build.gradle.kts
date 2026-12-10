@@ -15,8 +15,8 @@ android {
         applicationId = "com.euthopiar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 122
-        versionName = "2.0.9"
+        versionCode = 123
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -56,6 +56,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
@@ -152,6 +153,9 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.google.id)
+
+    // Google Mobile Ads (AdMob)
+    implementation(libs.play.services.ads)
 
     // Firebase Authentication
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
