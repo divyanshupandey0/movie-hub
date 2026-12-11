@@ -430,6 +430,18 @@ fun SettingsRootScreen(
                             onClick = { onNavigateToPage(SettingsPage.Appearance.route) }
                         )
                     }
+                    SettingsRowHairline()
+                }
+
+                item(key = "row_addons") {
+                    StaggeredEnterRow(index = 3, isAnimated = hasAnimatedEnter, reduceMotion = reduceMotion) {
+                        SettingsHairlineRow(
+                            title = SettingsPage.Addons.title,
+                            subtitle = SettingsPage.Addons.subtitle,
+                            icon = SettingsPage.Addons.icon,
+                            onClick = { onNavigateToPage(SettingsPage.Addons.route) }
+                        )
+                    }
                     Spacer(modifier = Modifier.height(26.dp))
                 }
 

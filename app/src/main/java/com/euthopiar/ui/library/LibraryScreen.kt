@@ -136,7 +136,6 @@ fun LibraryScreen(
     val reduceMotion = LocalReduceMotion.current
     val snackbarController = LocalSnackbarController.current
     val navbarVisible = com.euthopiar.ui.navigation.LocalNavbarVisible.current
-    val bannerAdSuppressed = com.euthopiar.ui.navigation.LocalBannerAdSuppressed.current
 
     val hazeState = remember { HazeState() }
 
@@ -221,10 +220,8 @@ fun LibraryScreen(
 
     androidx.compose.runtime.DisposableEffect(shouldHideNavbar) {
         navbarVisible.value = !shouldHideNavbar
-        bannerAdSuppressed.value = shouldHideNavbar
         onDispose {
             navbarVisible.value = true
-            bannerAdSuppressed.value = false
         }
     }
 

@@ -42,6 +42,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -191,10 +194,9 @@ fun TopHeaderBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // App Logo & Wordmark
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Redesigned Logo-Free Brand Wordmark ("MOVIE HUB")
+                androidx.compose.foundation.layout.Column(
+                    horizontalAlignment = Alignment.Start,
                     modifier = Modifier
                         .onGloballyPositioned { coords ->
                             val pos = coords.positionInRoot()
@@ -204,21 +206,51 @@ fun TopHeaderBar(
                             alpha = wordmarkAlpha
                         }
                 ) {
-                    androidx.compose.foundation.Image(
-                        painter = androidx.compose.ui.res.painterResource(id = com.euthopiar.R.drawable.ic_moviehub_logo),
-                        contentDescription = "MOVIE HUB Logo",
-                        modifier = Modifier.size(20.dp),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                    )
                     Text(
-                        text = "MOVIE HUB",
+                        text = androidx.compose.ui.text.buildAnnotatedString {
+                            withStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            ) {
+                                append("MOVIE")
+                            }
+                            append(" ")
+                            withStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    color = Color(0xFFFF1A24),
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            ) {
+                                append("HUB")
+                            }
+                        },
                         style = AppTypography.titleMedium.copy(
                             fontFamily = AppFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 15.sp,
-                            letterSpacing = 0.2.em
-                        ),
-                        color = Color.White
+                            fontSize = 18.sp,
+                            letterSpacing = 0.08.em,
+                            shadow = androidx.compose.ui.graphics.Shadow(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                                blurRadius = 10f
+                            )
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(2.5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color(0xFFFF1A24),
+                                        Color(0xFFE50914).copy(alpha = 0.25f)
+                                    )
+                                )
+                            )
                     )
                 }
 

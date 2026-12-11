@@ -99,30 +99,6 @@ data class AudioTrackDescriptor(
 
 @Immutable
 @Serializable
-data class WatchProviderOption(
-    val providerId: Int,
-    val providerName: String,
-    val logoUrl: String? = null,
-    val displayPriority: Int = 999
-)
-
-@Immutable
-@Serializable
-data class WatchProviderInfo(
-    val regionCode: String,
-    val link: String? = null,
-    val flatrate: List<WatchProviderOption> = emptyList(),
-    val free: List<WatchProviderOption> = emptyList(),
-    val ads: List<WatchProviderOption> = emptyList(),
-    val rent: List<WatchProviderOption> = emptyList(),
-    val buy: List<WatchProviderOption> = emptyList()
-) {
-    val hasAnyOptions: Boolean
-        get() = flatrate.isNotEmpty() || free.isNotEmpty() || ads.isNotEmpty() || rent.isNotEmpty() || buy.isNotEmpty()
-}
-
-@Immutable
-@Serializable
 data class MediaDetail(
     val id: String,
     val title: String,
@@ -147,8 +123,7 @@ data class MediaDetail(
     val trailerUrl: String? = null,
     val directors: List<String> = emptyList(),
     val releaseDate: String? = null,
-    val releaseStatus: ReleaseStatus? = null,
-    val watchProviders: WatchProviderInfo? = null
+    val releaseStatus: ReleaseStatus? = null
 )
 
 @Immutable

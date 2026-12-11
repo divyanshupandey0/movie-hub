@@ -1,11 +1,8 @@
 package com.euthopiar.core.util
 
-import com.euthopiar.core.model.ContentRegionPreset
 import com.euthopiar.core.model.StreamContainer
 import com.euthopiar.core.provider.StreamingSourceManager
 import com.euthopiar.core.streams.StreamItem
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -36,44 +33,6 @@ class TmdbDiscoveryUpgradeTest {
         assertFalse(TmdbBridge.isConfirmedReleasedDate("", referenceToday))
         assertFalse(TmdbBridge.isConfirmedReleasedDate("TBA", referenceToday))
         assertFalse(TmdbBridge.isStrictlyUpcomingDate(null, referenceToday))
-    }
-
-    @Test
-    fun parseWatchProvidersExtractsRegionalStreamingAndRentalOptions() {
-        val payload = """
-            {
-              "results": {
-                "IN": {
-                  "link": "https://www.themoviedb.org/movie/550/watch?locale=IN",
-                  "flatrate": [
-                    { "provider_id": 8, "provider_name": "Netflix", "logo_path": "/net.jpg", "display_priority": 1 }
-                  ],
-                  "rent": [
-                    { "provider_id": 2, "provider_name": "Apple TV", "logo_path": "/atv.jpg", "display_priority": 2 }
-                  ]
-                },
-                "US": {
-                  "link": "https://www.themoviedb.org/movie/550/watch?locale=US",
-                  "flatrate": [
-                    { "provider_id": 15, "provider_name": "Hulu", "logo_path": "/hulu.jpg", "display_priority": 3 }
-                  ]
-                }
-              }
-            }
-        """.trimIndent()
-        val root = Json.parseToJsonElement(payload).jsonObject
-
-        val inInfo = TmdbBridge.parseWatchProvidersFromPayload(root, ContentRegionPreset.INDIA_ALL.regionCode ?: "IN")
-        assertNotNull(inInfo)
-        assertEquals("IN", inInfo?.regionCode)
-        assertEquals("Netflix", inInfo?.flatrate?.firstOrNull()?.providerName)
-        assertEquals("Apple TV", inInfo?.rent?.firstOrNull()?.providerName)
-        assertEquals("https://www.themoviedb.org/movie/550/watch?locale=IN", inInfo?.link)
-
-        val usInfo = TmdbBridge.parseWatchProvidersFromPayload(root, "US")
-        assertNotNull(usInfo)
-        assertEquals("US", usInfo?.regionCode)
-        assertEquals("Hulu", usInfo?.flatrate?.firstOrNull()?.providerName)
     }
 
     @Test

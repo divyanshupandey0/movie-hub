@@ -284,6 +284,28 @@ class MediaDetailsViewModel(
             forceRefresh = forceRefresh,
             imdbId = detail.imdbId
         )
+
+        // Next-episode metadata prefetch for TV/Anime (zero video byte downloads)
+        if (isTv && targetEpisode != null &&
+            com.euthopiar.core.firebase.FirebaseProviderRegistryBridge.getFlags().enableNextEpisodePrefetch
+        ) {
+            val nextEp = detail.episodes.firstOrNull {
+                (it.seasonNumber == targetEpisode.seasonNumber && it.episodeNumber == targetEpisode.episodeNumber + 1) ||
+                    (it.seasonNumber == targetEpisode.seasonNumber + 1 && it.episodeNumber == 1)
+            }
+            if (nextEp != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        com.euthopiar.core.util.TmdbBridge.fetchEnrichedDetails(
+                            com.euthopiar.core.network.DohDns.metadataClient,
+                            detail.id,
+                            true,
+                            detail.provider ?: "tmdb"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun setWatchlistCategory(status: String, onError: ((String) -> Unit)? = null) {

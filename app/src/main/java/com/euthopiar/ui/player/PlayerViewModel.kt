@@ -2444,10 +2444,12 @@ class PlayerViewModel(
                                     }
                                 } else if (needsStart) {
                                     if (!hasStartedPlayback) {
-                                        // Discovery window (2500ms) for high-quality provider discovery
+                                        // Low-latency discovery window from Firebase Remote Config (default 900ms) before starting best valid source
                                         if (fastStartJob == null || !fastStartJob!!.isActive) {
+                                            val discoveryWindowMs = com.euthopiar.core.firebase.FirebaseProviderRegistryBridge
+                                                .getFlags().fastStartDiscoveryWindowMs.coerceIn(300L, 4_000L)
                                             fastStartJob = viewModelScope.launch {
-                                                delay(2500L)
+                                                delay(discoveryWindowMs)
                                                 if (isActive && !hasStartedPlayback && sessionToken == currentPlaybackSessionToken.get()) {
                                                     playbackStartTimestampMs = System.currentTimeMillis()
                                                     withContext(Dispatchers.Main) {
@@ -6878,6 +6880,20 @@ class PlayerViewModel(
                     if (f.exists()) f.length() else null
                 } else null
             }
+            val addonSubs = runCatching {
+                val subType = when (currentType) {
+                    MediaType.TV_SERIES, MediaType.ANIME -> "series"
+                    else -> "movie"
+                }
+                val subId = imdb ?: currentMediaId.orEmpty()
+                if (subId.isNotBlank()) {
+                    com.euthopiar.core.addons.AddonManager.getInstanceOrNull()
+                        ?.subtitleService
+                        ?.fetchSubtitles(type = subType, contentId = subId, season = season, episode = episode)
+                        .orEmpty()
+                } else emptyList()
+            }.getOrDefault(emptyList())
+
             val foundSubs = ExternalSubtitleEngine.searchSubtitles(
                 title = title,
                 season = season,
@@ -6886,21 +6902,32 @@ class PlayerViewModel(
                 videoSize = vSize,
                 filename = fname
             )
-            if (foundSubs.isNotEmpty()) {
+            val mergedSubs = com.euthopiar.core.addons.AddonSubtitleService.sortSubtitles(
+                subtitles = (addonSubs + foundSubs.map {
+                    com.euthopiar.core.streams.StreamSubtitle(url = it.url, language = it.language, name = it.language)
+                }).distinctBy { it.url },
+                preferHindiFirst = com.euthopiar.core.addons.AddonRepository.getInstanceOrNull()?.getSettings()?.preferHindiSubtitles ?: true
+            )
+            if (mergedSubs.isNotEmpty()) {
                 val existingUrls = _uiState.value.availableSubtitles.mapNotNull { it.url }.toSet()
-                val newOptions = foundSubs.filter { it.url !in existingUrls }.mapIndexed { index, sub ->
+                val newOptions = mergedSubs.filter { it.url !in existingUrls }.mapIndexed { index, sub ->
                     SubtitleOption(
                         id = "ext_auto_${System.currentTimeMillis()}_$index",
-                        label = sub.language,
+                        label = sub.name ?: sub.language,
                         language = sub.language,
-                        url = sub.url
+                        url = sub.url,
+                        headers = sub.headers ?: emptyMap()
                     )
                 }
                 if (newOptions.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         val shouldAutoSelect = _uiState.value.selectedSubtitle.id == "off"
                         val autoSub = if (shouldAutoSelect) {
-                            newOptions.firstOrNull { it.language?.contains("eng", ignoreCase = true) == true } ?: newOptions.first()
+                            newOptions.firstOrNull {
+                                val l = "${it.language.orEmpty()} ${it.label}".lowercase()
+                                l.contains("hi") || l.contains("hindi")
+                            } ?: newOptions.firstOrNull { it.language?.contains("eng", ignoreCase = true) == true }
+                              ?: newOptions.first()
                         } else null
 
                         _uiState.update { state ->

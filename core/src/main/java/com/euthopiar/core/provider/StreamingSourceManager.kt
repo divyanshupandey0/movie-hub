@@ -101,6 +101,11 @@ class StreamingSourceManager private constructor() {
         val languages = provider?.supportedLanguages ?: listOf("en")
         val enabled = isProviderEnabled(providerId)
 
+        runCatching {
+            com.euthopiar.core.firebase.FirebaseProviderRegistryBridge.onProviderHealthMetric
+                ?.invoke(providerId, durationMs, isSuccess, errorMessage)
+        }
+
         statsMap.compute(providerId) { _, current ->
             val prev = current ?: ProviderStats(
                 providerId = providerId,

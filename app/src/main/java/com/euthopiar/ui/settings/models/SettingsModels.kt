@@ -59,6 +59,13 @@ enum class SettingsPage(
         category = SettingsCategory.General,
         icon = androidx.compose.material.icons.Icons.Outlined.Tune
     ),
+    Addons(
+        route = "settings/addons",
+        title = "Add-on Manager",
+        subtitle = "Install & manage third-party Stremio-compatible addons",
+        category = SettingsCategory.General,
+        icon = androidx.compose.material.icons.Icons.Outlined.Extension
+    ),
     Integrations(
         route = "settings/integrations",
         title = "Integrations",

@@ -78,7 +78,10 @@ open class ProviderRepository(
 
     private suspend fun fetchStremioCatalogRails(offset: Int, limit: Int): List<CatalogRow> = withContext(Dispatchers.IO) {
         val addonRepo = com.euthopiar.core.addons.AddonRepository.getInstanceOrNull() ?: return@withContext emptyList()
-        val enabledAddons = addonRepo.uiState.value.addons.filter { it.enabled }
+        if (!addonRepo.getSettings().isGlobalResourceEnabled("catalog")) return@withContext emptyList()
+        val enabledAddons = addonRepo.uiState.value.addons
+            .filter { it.enabled && it.isResourceEnabled("catalog") }
+            .sortedByDescending { it.priority }
         if (enabledAddons.isEmpty()) return@withContext emptyList()
 
         val readyAddons = enabledAddons.map { addon ->
@@ -301,19 +304,23 @@ open class ProviderRepository(
             it.manifest?.id.equals(targetName, ignoreCase = true)
         }
 
-        val metaSupportingAddons = enabledAddons.mapNotNull { addon ->
-            val manifest = addon.manifest ?: return@mapNotNull null
-            val resolvedType = resolveMetaTypeForAddon(manifest, mediaItem.type, rawTypeFromUrl) ?: return@mapNotNull null
-            if (manifest.supportsResource("meta", resolvedType, mediaItem.id)) {
-                addon to resolvedType
-            } else null
-        }.sortedByDescending { (addon, _) ->
-            if (targetName != null && (
-                addon.displayTitle.equals(targetName, ignoreCase = true) ||
-                addon.manifest?.name.equals(targetName, ignoreCase = true) ||
-                addon.manifest?.id.equals(targetName, ignoreCase = true)
-            )) 1 else 0
-        }
+        val metaEnabledGlobally = addonRepo?.getSettings()?.isGlobalResourceEnabled("meta") ?: true
+        val metaSupportingAddons = if (metaEnabledGlobally) {
+            enabledAddons.mapNotNull { addon ->
+                val manifest = addon.manifest ?: return@mapNotNull null
+                val resolvedType = resolveMetaTypeForAddon(manifest, mediaItem.type, rawTypeFromUrl) ?: return@mapNotNull null
+                if (addon.supportsActiveResource("meta", resolvedType, mediaItem.id)) {
+                    addon to resolvedType
+                } else null
+            }.sortedByDescending { (addon, _) ->
+                val exactMatch = if (targetName != null && (
+                    addon.displayTitle.equals(targetName, ignoreCase = true) ||
+                    addon.manifest?.name.equals(targetName, ignoreCase = true) ||
+                    addon.manifest?.id.equals(targetName, ignoreCase = true)
+                )) 1000 else 0
+                exactMatch + addon.priority
+            }
+        } else emptyList()
 
         val isStremioAddon = matchesInstalledAddon || metaSupportingAddons.isNotEmpty() ||
             targetName?.contains("catalog", ignoreCase = true) == true ||
@@ -504,8 +511,7 @@ open class ProviderRepository(
                     trailerUrl = enriched.trailerUrl,
                     directors = enriched.directors,
                     releaseDate = enriched.releaseDate,
-                    releaseStatus = enriched.releaseStatus,
-                    watchProviders = enriched.watchProviders
+                    releaseStatus = enriched.releaseStatus
                 )
             } else {
                 return@withContext MediaDetail(

@@ -176,9 +176,16 @@ object StreamsRepository {
         )
         val addonRepo = com.euthopiar.core.addons.AddonRepository.getInstanceOrNull()
         val targetAddonType = if (isLiveTv) "live" else normType
-        val rawAddons = addonRepo?.getEnabledAddonsForType(targetAddonType, cleanTmdbId) ?: emptyList()
+        val rawAddons = (addonRepo?.getEnabledAddonsForType(targetAddonType, cleanTmdbId) ?: emptyList())
+            .filterNot { addon ->
+                val id = addon.manifest?.id ?: addon.displayTitle
+                com.euthopiar.core.firebase.FirebaseProviderRegistryBridge.isProviderRemotelyDisabled(id)
+            }
         val addons = rawAddons.sortedWith(
             compareByDescending<com.euthopiar.core.addons.ManagedAddon> {
+                val id = it.manifest?.id ?: it.displayTitle
+                com.euthopiar.core.firebase.FirebaseProviderRegistryBridge.resolvePriority(id, it.priority)
+            }.thenByDescending {
                 it.displayTitle.contains("Torrentio", ignoreCase = true) ||
                 it.manifest?.id?.contains("torrentio", ignoreCase = true) == true
             }.thenByDescending {
@@ -824,14 +831,17 @@ object StreamsRepository {
                                 id = perAddonStreamId,
                                 extraPathSegment = null
                             )
-                            val response = withTimeoutOrNull(8_000L) {
+                            val addonTimeoutMs = (com.euthopiar.core.addons.AddonRepository.getInstanceOrNull()
+                                ?.getSettings()?.connectionTimeoutMs ?: 8_000L).coerceIn(3_000L, 25_000L)
+                            val response = withTimeoutOrNull(addonTimeoutMs) {
                                 com.euthopiar.core.js.network.httpRequestRaw("GET", url, emptyMap(), "", followRedirects = true)
                             }
                             val duration = System.currentTimeMillis() - startReqTime
 
                             if (response == null) {
-                                com.euthopiar.core.provider.StreamingSourceManager.getInstance().recordRequestOutcome(addonId, duration, false, "Request timed out (8s)")
-                                runCatching { onSourceFailure?.invoke(addonId, addon.displayTitle, contentKey, "Timed out (8s)", url) }
+                                com.euthopiar.core.provider.StreamingSourceManager.getInstance().recordRequestOutcome(addonId, duration, false, "Request timed out (${addonTimeoutMs / 1000}s)")
+                                scope.launch { com.euthopiar.core.addons.AddonRepository.getInstanceOrNull()?.recordConnectionResult(addon.manifestUrl, false, "Timed out (${addonTimeoutMs / 1000}s)") }
+                                runCatching { onSourceFailure?.invoke(addonId, addon.displayTitle, contentKey, "Timed out (${addonTimeoutMs / 1000}s)", url) }
                                 updateGroupResult(addonId, emptyList(), "Request timed out")
                                 return@launch
                             }
@@ -843,6 +853,13 @@ object StreamsRepository {
                                 isSuccess,
                                 if (!isSuccess) "HTTP ${response.status}" else null
                             )
+                            scope.launch {
+                                com.euthopiar.core.addons.AddonRepository.getInstanceOrNull()?.recordConnectionResult(
+                                    addon.manifestUrl,
+                                    isSuccess,
+                                    if (!isSuccess) "HTTP ${response.status}" else null
+                                )
+                            }
                             if (!isSuccess) {
                                 runCatching { onSourceFailure?.invoke(addonId, addon.displayTitle, contentKey, "HTTP ${response.status}", url) }
                             }

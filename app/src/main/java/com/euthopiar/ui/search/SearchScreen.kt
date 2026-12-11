@@ -1363,7 +1363,6 @@ fun SearchScreen(
                 }
 
                 // Glass Snackbar Toast for "Recent searches cleared" with Undo
-                val isBottomBannerReserved = com.euthopiar.ui.navigation.LocalBottomBannerReserved.current
                 SearchGlassToast(
                     message = "Recent searches cleared",
                     actionLabel = "Undo",
@@ -1375,15 +1374,8 @@ fun SearchScreen(
                     hazeState = searchHazeState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .then(
-                            if (isBottomBannerReserved) {
-                                Modifier.padding(bottom = 16.dp)
-                            } else {
-                                Modifier
-                                    .navigationBarsPadding()
-                                    .padding(bottom = 96.dp)
-                            }
-                        )
+                        .navigationBarsPadding()
+                        .padding(bottom = 96.dp)
                 )
 
                 // Auto-dismiss toast after 4 seconds

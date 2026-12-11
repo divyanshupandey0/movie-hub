@@ -196,8 +196,6 @@ fun HomeScreen(
     }
     val lazyListState = rememberLazyListState()
     val navbarVisible = com.euthopiar.ui.navigation.LocalNavbarVisible.current
-    val bannerAdSuppressed = com.euthopiar.ui.navigation.LocalBannerAdSuppressed.current
-    val isBottomBannerReserved = com.euthopiar.ui.navigation.LocalBottomBannerReserved.current
     val shouldHideHomeNavbar = showUpdateDialog ||
         quickActionItem != null ||
         addToPlaylistMedia != null ||
@@ -205,10 +203,8 @@ fun HomeScreen(
 
     androidx.compose.runtime.DisposableEffect(shouldHideHomeNavbar) {
         navbarVisible.value = !shouldHideHomeNavbar
-        bannerAdSuppressed.value = shouldHideHomeNavbar
         onDispose {
             navbarVisible.value = true
-            bannerAdSuppressed.value = false
         }
     }
 
@@ -702,9 +698,7 @@ fun HomeScreen(
                             }
 
                             // Bottom Spacer for Navigation Bar clearance (dynamic system insets)
-                            val bottomSpacerHeight = if (isBottomBannerReserved) {
-                                Dimens.spacing16
-                            } else if (windowDimensions.isPhone) {
+                            val bottomSpacerHeight = if (windowDimensions.isPhone) {
                                 Dimens.navBarHeight + navBarBottom + Dimens.spacing16
                             } else {
                                 navBarBottom + Dimens.spacing24

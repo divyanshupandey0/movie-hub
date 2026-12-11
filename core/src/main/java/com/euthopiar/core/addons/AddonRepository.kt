@@ -28,8 +28,14 @@ class AddonRepository private constructor(private val context: Context) {
     private val addonsFile: File
         get() = File(addonsDir, "addons.json")
 
+    private val settingsFile: File
+        get() = File(addonsDir, "addons_settings.json")
+
     private val _uiState = MutableStateFlow(AddonsUiState())
     val uiState: StateFlow<AddonsUiState> = _uiState.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettingsFromDisk())
+    val settings: StateFlow<AddonEcosystemSettings> = _settings.asStateFlow()
 
     private var initialized = false
 
@@ -159,49 +165,168 @@ class AddonRepository private constructor(private val context: Context) {
         }
     }
 
+    private fun loadSettingsFromDisk(): AddonEcosystemSettings {
+        if (!settingsFile.exists()) return AddonEcosystemSettings()
+        return runCatching {
+            json.decodeFromString<AddonEcosystemSettings>(settingsFile.readText())
+        }.getOrDefault(AddonEcosystemSettings())
+    }
+
+    private fun persistSettings() {
+        runCatching {
+            settingsFile.writeText(json.encodeToString(_settings.value))
+        }
+    }
+
+    fun getSettings(): AddonEcosystemSettings = _settings.value
+
+    suspend fun updateSettings(transform: (AddonEcosystemSettings) -> AddonEcosystemSettings) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            _settings.update(transform)
+            persistSettings()
+        }
+    }
+
+    fun isDuplicateAddon(manifestUrl: String, manifestId: String? = null): Boolean {
+        val norm = normalizeAddonUrl(manifestUrl)
+        return _uiState.value.addons.any { existing ->
+            existing.manifestUrl == manifestUrl ||
+                existing.manifestUrl == norm ||
+                (!manifestId.isNullOrBlank() && existing.manifest?.id == manifestId)
+        }
+    }
+
+    suspend fun installConfirmedManifest(
+        manifestUrl: String,
+        manifest: AddonManifest,
+        customName: String? = null,
+        isVerified: Boolean = false
+    ): ManagedAddon = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val managed = ManagedAddon(
+            manifestUrl = manifestUrl,
+            manifest = manifest,
+            userSetName = customName?.takeIf { it.isNotBlank() } ?: manifest.name,
+            enabled = true,
+            priority = 100,
+            installedAtMs = now,
+            lastSuccessfulConnectionMs = now,
+            isVerified = isVerified
+        )
+        mutex.withLock {
+            _uiState.update { state ->
+                val existingIndex = state.addons.indexOfFirst {
+                    (manifest.id.isNotBlank() && it.manifest?.id == manifest.id) ||
+                        it.manifestUrl == manifestUrl
+                }
+                if (existingIndex >= 0) {
+                    val updatedList = state.addons.toMutableList()
+                    val old = updatedList[existingIndex]
+                    updatedList[existingIndex] = managed.copy(
+                        userSetName = customName?.takeIf { it.isNotBlank() } ?: old.userSetName ?: manifest.name,
+                        enabled = old.enabled,
+                        priority = old.priority,
+                        installedAtMs = if (old.installedAtMs > 0L) old.installedAtMs else now,
+                        enabledResources = old.enabledResources
+                    )
+                    state.copy(addons = updatedList)
+                } else {
+                    state.copy(addons = state.addons + managed)
+                }
+            }
+            persist()
+        }
+        managed
+    }
+
+    suspend fun setAddonPriority(manifestUrl: String, priority: Int) = withContext(Dispatchers.IO) {
+        val norm = normalizeAddonUrl(manifestUrl)
+        mutex.withLock {
+            _uiState.update { state ->
+                state.copy(
+                    addons = state.addons.map {
+                        if (it.manifestUrl == manifestUrl || it.manifestUrl == norm) {
+                            it.copy(priority = priority.coerceIn(1, 500))
+                        } else it
+                    }
+                )
+            }
+            persist()
+        }
+    }
+
+    suspend fun setAddonEnabledResources(manifestUrl: String, resources: Set<String>) = withContext(Dispatchers.IO) {
+        val norm = normalizeAddonUrl(manifestUrl)
+        mutex.withLock {
+            _uiState.update { state ->
+                state.copy(
+                    addons = state.addons.map {
+                        if (it.manifestUrl == manifestUrl || it.manifestUrl == norm) {
+                            it.copy(enabledResources = resources)
+                        } else it
+                    }
+                )
+            }
+            persist()
+        }
+    }
+
+    suspend fun recordConnectionResult(
+        manifestUrl: String,
+        success: Boolean,
+        errorMessage: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val norm = normalizeAddonUrl(manifestUrl)
+        val now = System.currentTimeMillis()
+        mutex.withLock {
+            _uiState.update { state ->
+                state.copy(
+                    addons = state.addons.map {
+                        if (it.manifestUrl == manifestUrl || it.manifestUrl == norm) {
+                            if (success) {
+                                it.copy(
+                                    lastSuccessfulConnectionMs = now,
+                                    errorMessage = null,
+                                    isRefreshing = false
+                                )
+                            } else {
+                                it.copy(
+                                    errorMessage = errorMessage ?: "Connection failed",
+                                    isRefreshing = false
+                                )
+                            }
+                        } else it
+                    }
+                )
+            }
+            persist()
+        }
+    }
+
     suspend fun installAddon(rawUrl: String): Result<ManagedAddon> = withContext(Dispatchers.IO) {
-        val manifestUrl = normalizeAddonUrl(rawUrl)
+        val validation = AddonSecurityValidator.validateManifestUrl(rawUrl)
+        if (validation is AddonSecurityValidator.ValidationResult.Invalid) {
+            return@withContext Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val manifestUrl = (validation as AddonSecurityValidator.ValidationResult.Valid).normalizedUrl
 
         runCatching {
             val response = httpRequestRaw("GET", manifestUrl, emptyMap(), "", followRedirects = true)
             if (response.status !in 200..299 || response.body.isBlank()) {
                 error("Failed to fetch addon manifest: HTTP ${response.status}")
             }
+            if (!AddonSecurityValidator.isWithinSizeLimit(response.body, AddonSecurityValidator.MAX_MANIFEST_BYTES)) {
+                error("Addon manifest exceeds maximum allowed size")
+            }
 
             val manifest = AddonManifestParser.parse(manifestUrl, response.body)
-            val managed = ManagedAddon(
+            val isVerified = AddonInstallationManager.isVerifiedManifestUrl(manifestUrl)
+            installConfirmedManifest(
                 manifestUrl = manifestUrl,
                 manifest = manifest,
-                userSetName = manifest.name,
-                enabled = true
+                customName = manifest.name,
+                isVerified = isVerified
             )
-
-            mutex.withLock {
-                _uiState.update { state ->
-                    val existingIndex = state.addons.indexOfFirst {
-                        (manifest.id.isNotBlank() && it.manifest?.id == manifest.id) ||
-                        it.manifestUrl == manifestUrl
-                    }
-                    if (existingIndex >= 0) {
-                        val updatedList = state.addons.toMutableList()
-                        val old = updatedList[existingIndex]
-                        val preservedUserSetName = if (!old.userSetName.isNullOrBlank() && old.userSetName != old.manifest?.name) {
-                            old.userSetName
-                        } else {
-                            manifest.name
-                        }
-                        updatedList[existingIndex] = managed.copy(
-                            userSetName = preservedUserSetName,
-                            enabled = old.enabled
-                        )
-                        state.copy(addons = updatedList)
-                    } else {
-                        state.copy(addons = state.addons + managed)
-                    }
-                }
-                persist()
-            }
-            managed
         }
     }
 
@@ -283,20 +408,30 @@ class AddonRepository private constructor(private val context: Context) {
     private suspend fun refreshAddonInternal(manifestUrl: String) {
         runCatching {
             val response = httpRequestRaw("GET", manifestUrl, emptyMap(), "", followRedirects = true)
-            if (response.status in 200..299 && response.body.isNotBlank()) {
+            if (response.status in 200..299 && response.body.isNotBlank() &&
+                AddonSecurityValidator.isWithinSizeLimit(response.body, AddonSecurityValidator.MAX_MANIFEST_BYTES)
+            ) {
                 val manifest = AddonManifestParser.parse(manifestUrl, response.body)
+                val now = System.currentTimeMillis()
                 mutex.withLock {
                     _uiState.update { state ->
                         state.copy(
                             addons = state.addons.map {
                                 if (it.manifestUrl == manifestUrl) {
-                                    it.copy(manifest = manifest, isRefreshing = false, errorMessage = null)
+                                    it.copy(
+                                        manifest = manifest,
+                                        isRefreshing = false,
+                                        errorMessage = null,
+                                        lastSuccessfulConnectionMs = now
+                                    )
                                 } else it
                             }
                         )
                     }
                     persist()
                 }
+            } else {
+                error("HTTP ${response.status}")
             }
         }.onFailure { err ->
             mutex.withLock {
@@ -314,16 +449,24 @@ class AddonRepository private constructor(private val context: Context) {
     }
 
     fun getEnabledAddonsForType(type: String, id: String = ""): List<ManagedAddon> {
-        return _uiState.value.addons.filter { addon ->
-            addon.enabled && addon.manifest?.supportsStream(type, id) == true
-        }
+        if (!_settings.value.isGlobalResourceEnabled("stream")) return emptyList()
+        return _uiState.value.addons
+            .filter { addon ->
+                addon.enabled &&
+                    addon.isResourceEnabled("stream") &&
+                    addon.manifest?.supportsStream(type, id) == true
+            }
+            .sortedByDescending { it.priority }
     }
 
     fun getEnabledAddonsForResource(resource: String, type: String, id: String = ""): List<ManagedAddon> {
+        if (!_settings.value.isGlobalResourceEnabled(resource)) return emptyList()
         val canonicalType = type.lowercase()
-        return _uiState.value.addons.filter { addon ->
-            addon.enabled && addon.manifest?.supportsResource(resource, canonicalType, id) == true
-        }
+        return _uiState.value.addons
+            .filter { addon ->
+                addon.supportsActiveResource(resource, canonicalType, id)
+            }
+            .sortedByDescending { it.priority }
     }
 
     companion object {

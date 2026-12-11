@@ -61,7 +61,6 @@ object TmdbBridge {
     private val seasonCache = ConcurrentHashMap<String, Map<Int, EpisodeDetail>>()
     @Volatile var activeRegionPreset: ContentRegionPreset = ContentRegionPreset.INDIA_ALL
     private val cachedHomeCatalog = ConcurrentHashMap<String, Pair<Long, List<CatalogRow>>>()
-    private val watchProvidersCache = ConcurrentHashMap<String, Pair<Long, WatchProviderInfo>>()
     private val inFlightGetRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val nowPlayingMovieIds = ConcurrentHashMap.newKeySet<String>()
 
@@ -71,7 +70,6 @@ object TmdbBridge {
     @Volatile var onTmdbFailure: ((errorCode: String, endpoint: String, details: String) -> Unit)? = null
 
     private const val HOME_CATALOG_CACHE_TTL_MS = 10 * 60 * 1000L
-    private const val WATCH_PROVIDERS_CACHE_TTL_MS = 60 * 60 * 1000L
 
     fun todayForPreset(
         preset: ContentRegionPreset = activeRegionPreset,
@@ -231,8 +229,7 @@ object TmdbBridge {
         val animeSynonyms: List<String> = emptyList(),
         val seasonSpecificTitles: Map<Int, List<String>> = emptyMap(),
         val releaseDate: String? = null,
-        val releaseStatus: ReleaseStatus? = null,
-        val watchProviders: WatchProviderInfo? = null
+        val releaseStatus: ReleaseStatus? = null
     ) {
         val isAnime: Boolean
             get() = genres.any { it.equals("Animation", ignoreCase = true) || it.equals("Anime", ignoreCase = true) } &&
@@ -407,7 +404,6 @@ object TmdbBridge {
         enrichedCache.clear()
         seasonCache.clear()
         cachedHomeCatalog.clear()
-        watchProvidersCache.clear()
         inFlightGetRequests.clear()
         imdbIdCache.clear()
         rawDetailsJsonCache.clear()
@@ -1431,7 +1427,7 @@ object TmdbBridge {
         for (attempt in 1..3) {
             try {
                 var endpoint = if (isTv) "tv" else "movie"
-                val append = "credits,external_ids,videos,recommendations,images,alternative_titles,translations,watch/providers," +
+                val append = "credits,external_ids,videos,recommendations,images,alternative_titles,translations," +
                         if (isTv) "content_ratings" else "release_dates"
                 val url = appendApiKey("$BASE_URL/$endpoint/$numericTmdbId?append_to_response=$append&include_image_language=en,null", apiKey)
 
@@ -1447,7 +1443,7 @@ object TmdbBridge {
                 }
                 if (statusCode == 404) {
                     val altEndpoint = if (endpoint == "tv") "movie" else "tv"
-                    val altAppend = "credits,external_ids,videos,recommendations,images,alternative_titles,translations,watch/providers," +
+                    val altAppend = "credits,external_ids,videos,recommendations,images,alternative_titles,translations," +
                             if (altEndpoint == "tv") "content_ratings" else "release_dates"
                     val altUrl = appendApiKey("$BASE_URL/$altEndpoint/$numericTmdbId?append_to_response=$altAppend&include_image_language=en,null", apiKey)
                     val altReq = Request.Builder().url(altUrl).header("User-Agent", DEFAULT_USER_AGENT).build()
@@ -1545,10 +1541,6 @@ object TmdbBridge {
                         val cert = it.jsonObject["certification"]?.jsonPrimitive?.contentOrNull
                         !cert.isNullOrBlank()
                     }?.jsonObject?.get("certification")?.jsonPrimitive?.contentOrNull
-                }
-
-                val parsedWatchProviders = root["watch/providers"]?.jsonObject?.let { wpObj ->
-                    parseWatchProvidersFromPayload(wpObj, targetRegion)
                 }
 
                 // Cast
@@ -1925,8 +1917,7 @@ object TmdbBridge {
                     animeSynonyms = animeSynonymsList.distinct(),
                     seasonSpecificTitles = seasonSpecificMap.mapValues { it.value.distinct() },
                     releaseDate = initialDate,
-                    releaseStatus = detailRelStatus,
-                    watchProviders = parsedWatchProviders
+                    releaseStatus = detailRelStatus
                 )
                 enrichedCache["$endpoint:$numericTmdbId"] = enriched
                 enrichedCache["$endpointPrefix:$numericTmdbId"] = enriched
@@ -2620,85 +2611,6 @@ object TmdbBridge {
         } catch (_: Exception) {
             emptyList()
         }
-    }
-
-    /**
-     * Fetches official regional watch providers (`/movie/{id}/watch/providers` or `/tv/{id}/watch/providers`).
-     * Supports deep-linking users to legitimate regional streaming services without scraping or DRM bypass.
-     */
-    suspend fun fetchWatchProviders(
-        client: OkHttpClient,
-        tmdbId: String,
-        isTv: Boolean,
-        regionCode: String = activeRegionPreset.regionCode ?: "IN",
-        apiKey: String = DEFAULT_API_KEY
-    ): WatchProviderInfo? = withContext(Dispatchers.IO) {
-        val cleanId = tmdbId.trim().removePrefix("tmdb:").removePrefix("tmdb/").substringBefore(':').substringBefore('/')
-        if (cleanId.isBlank() || cleanId.toIntOrNull() == null) return@withContext null
-        val endpoint = if (isTv) "tv" else "movie"
-        val normRegion = regionCode.uppercase(Locale.US).ifBlank { "US" }
-        val cacheKey = "$endpoint:$cleanId:$normRegion"
-        val now = System.currentTimeMillis()
-        watchProvidersCache[cacheKey]?.let { (cachedAt, info) ->
-            if (now - cachedAt < WATCH_PROVIDERS_CACHE_TTL_MS) return@withContext info
-        }
-
-        // Check if enriched details already parsed matching region providers
-        enrichedCache["$endpoint:$cleanId"]?.watchProviders?.takeIf {
-            it.regionCode.equals(normRegion, ignoreCase = true)
-        }?.let { existing ->
-            watchProvidersCache[cacheKey] = now to existing
-            return@withContext existing
-        }
-
-        val url = appendApiKey("$BASE_URL/$endpoint/$cleanId/watch/providers", apiKey)
-        val body = executeSingleFlightGet(client, url, forceNetwork = false) ?: return@withContext null
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@withContext null
-        val parsed = parseWatchProvidersFromPayload(root, normRegion) ?: return@withContext null
-        watchProvidersCache[cacheKey] = now to parsed
-        parsed
-    }
-
-    internal fun parseWatchProvidersFromPayload(
-        watchProvidersRoot: JsonObject,
-        preferredRegion: String
-    ): WatchProviderInfo? {
-        val resultsObj = watchProvidersRoot["results"]?.jsonObject ?: return null
-        val targetRegionKey = when {
-            resultsObj.containsKey(preferredRegion.uppercase(Locale.US)) -> preferredRegion.uppercase(Locale.US)
-            resultsObj.containsKey("IN") -> "IN"
-            resultsObj.containsKey("US") -> "US"
-            else -> resultsObj.keys.firstOrNull()
-        } ?: return null
-        val regionObj = resultsObj[targetRegionKey]?.jsonObject ?: return null
-
-        fun parseList(key: String): List<WatchProviderOption> {
-            val arr = regionObj[key]?.jsonArray ?: return emptyList()
-            return arr.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = obj["provider_id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val name = obj["provider_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val logoPath = obj["logo_path"]?.jsonPrimitive?.contentOrNull
-                val priority = obj["display_priority"]?.jsonPrimitive?.intOrNull ?: 999
-                WatchProviderOption(
-                    providerId = id,
-                    providerName = name,
-                    logoUrl = logoPath?.let { "https://image.tmdb.org/t/p/w185$it" },
-                    displayPriority = priority
-                )
-            }.sortedBy { it.displayPriority }
-        }
-
-        val info = WatchProviderInfo(
-            regionCode = targetRegionKey,
-            link = regionObj["link"]?.jsonPrimitive?.contentOrNull,
-            flatrate = parseList("flatrate"),
-            free = parseList("free"),
-            ads = parseList("ads"),
-            rent = parseList("rent"),
-            buy = parseList("buy")
-        )
-        return if (info.hasAnyOptions || !info.link.isNullOrBlank()) info else null
     }
 
     /**

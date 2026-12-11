@@ -39,7 +39,7 @@ class EuthopiarApp : Application(), SingletonImageLoader.Factory {
 
         // Synchronously initialize JsPluginStorage, AddonRepository, P2P engine, and StreamingSourceManager instances
         com.euthopiar.core.js.JsPluginStorage.getInstance(this)
-        com.euthopiar.core.addons.AddonRepository.getInstance(this)
+        com.euthopiar.core.addons.AddonManager.getInstance(this)
         com.euthopiar.core.nuvio.NuvioProvider.getInstance(this).initialize()
         com.euthopiar.core.filmsnaps.FilmSnapsProviderManager.getInstance(this).initialize()
         com.euthopiar.core.hdhub4u.HDHub4uProvider.getInstance(this).initialize()
@@ -50,9 +50,7 @@ class EuthopiarApp : Application(), SingletonImageLoader.Factory {
 
         // Asynchronous non-blocking background provider initialization
         com.euthopiar.core.provider.initialization.BackgroundProviderInitializer.getInstance().startBackgroundInitialization(this)
-
-        // Initialize Google Mobile Ads SDK once in background when banner ads are enabled
-        com.euthopiar.ads.MovieHubAdManager.getInstance(this).initializeIfEnabled()
+        com.euthopiar.data.firebase.FirebaseBackendManager.getInstance(this).initializeAsync()
 
         // Initialize plugins, prefetch DNS, and restore default selected provider across restarts
         CoroutineScope(Dispatchers.IO).launch {

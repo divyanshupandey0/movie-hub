@@ -32,6 +32,15 @@ import com.euthopiar.ui.settings.models.SettingsSearchEntry
 import com.euthopiar.ui.theme.*
 
 fun getAllSettingsSearchEntries(): List<SettingsSearchEntry> = listOf(
+    SettingsSearchEntry(
+        id = "addon_manager",
+        title = "Add-on Manager",
+        description = "Install & manage third-party Stremio-compatible addons, store & cache",
+        category = SettingsCategory.General,
+        page = SettingsPage.Addons,
+        keywords = listOf("addon", "add-on", "manifest", "stremio", "store", "subtitles"),
+        icon = Icons.Outlined.Extension
+    ),
     // Playback
     SettingsSearchEntry(
         id = "stream_quality",

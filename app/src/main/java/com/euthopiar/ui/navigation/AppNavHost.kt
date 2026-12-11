@@ -61,8 +61,6 @@ import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 
 val LocalNavbarVisible = compositionLocalOf { mutableStateOf(true) }
-val LocalBannerAdSuppressed = compositionLocalOf { mutableStateOf(false) }
-val LocalBottomBannerReserved = compositionLocalOf { false }
 
 private var lastNavigationEventTime = -100000L
 private const val NAVIGATION_DEBOUNCE_MS = 500L
@@ -262,7 +260,6 @@ fun AppNavHost(
     val isFullscreen = currentRoute.startsWith("details") || currentRoute.startsWith("player") || currentRoute.startsWith("sources") || currentRoute.startsWith("plugin_manager") || currentRoute.startsWith("settings/")
 
     val navbarVisible = remember { mutableStateOf(true) }
-    val bannerAdSuppressed = remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val preferencesRepository = remember { com.euthopiar.data.preferences.PreferencesRepository.getInstance(context) }
@@ -271,32 +268,7 @@ fun AppNavHost(
     val firstRunCompleted by preferencesRepository.firstRunCompleted.collectAsState(initial = null)
     val isAmoledMode by preferencesRepository.amoledMode.collectAsState(initial = true)
 
-    val adManager = remember(context) { com.euthopiar.ads.MovieHubAdManager.getInstance(context) }
-    val isAdSdkInitialized by adManager.isSdkInitialized.collectAsState()
-    val otaManager = remember(context) { com.euthopiar.data.ota.OtaConfigManager.getInstance(context) }
-    val resolvedBannerConfig by remember(adManager, otaManager) {
-        adManager.observeResolvedBannerConfig(otaManager.config)
-    }.collectAsState()
-    val isInPipMode by com.euthopiar.ui.player.PipController.isInPipMode.collectAsState()
-    val walkthroughStep by WalkthroughCoordinator.instance.currentStep.collectAsState()
-    val isWalkthroughActive = walkthroughStep != com.euthopiar.ui.walkthrough.WalkthroughStep.NONE
-    val isImeVisible = WindowInsets.isImeVisible
-
-    val isRouteAndConfigEligible = com.euthopiar.ads.MovieHubAdConfig.isRouteEligibleForBannerAd(currentRoute) &&
-        resolvedBannerConfig.adsEnabled &&
-        !resolvedBannerConfig.adUnitId.isNullOrBlank()
-    val shouldHideBannerTemporarily = isInPipMode || isImeVisible || isWalkthroughActive || bannerAdSuppressed.value
-    var bannerLoadedHeight by remember { mutableStateOf(0.dp) }
-    LaunchedEffect(isRouteAndConfigEligible) {
-        if (!isRouteAndConfigEligible) {
-            bannerLoadedHeight = 0.dp
-        }
-    }
-    val isBannerVisibleInLayout = isRouteAndConfigEligible && !shouldHideBannerTemporarily && bannerLoadedHeight > 0.dp
-
     val windowDimensions = com.euthopiar.ui.theme.rememberWindowDimensions()
-    val showBottomNavOnPhone = windowDimensions.isPhone && !isFullscreen
-    val isBottomNavDockedBelowBanner = showBottomNavOnPhone && isBannerVisibleInLayout
 
     val snackbarHostState = remember { AppSnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -309,8 +281,6 @@ fun AppNavHost(
 
     CompositionLocalProvider(
         LocalNavbarVisible provides navbarVisible,
-        LocalBannerAdSuppressed provides bannerAdSuppressed,
-        LocalBottomBannerReserved provides isBottomNavDockedBelowBanner,
         LocalNavbarHazeState provides navbarHazeState,
         com.euthopiar.ui.components.LocalCardScaleMode provides cardScaleMode,
         LocalSnackbarController provides snackbarController,
@@ -1189,6 +1159,46 @@ fun AppNavHost(
             }
 
             composable(
+                route = "settings/addons",
+                enterTransition = {
+                    if (reduceMotion) fadeIn(animationSpec = tween(180)) else slideInHorizontally(
+                        initialOffsetX = { it },
+                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                    ) + fadeIn(animationSpec = tween(200))
+                },
+                exitTransition = {
+                    if (reduceMotion) {
+                        fadeOut(animationSpec = tween(180))
+                    } else {
+                        slideOutHorizontally(
+                            targetOffsetX = { -it / 4 },
+                            animationSpec = tween(280, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(200))
+                    }
+                },
+                popEnterTransition = {
+                    if (reduceMotion) {
+                        fadeIn(animationSpec = tween(180))
+                    } else {
+                        slideInHorizontally(
+                            initialOffsetX = { -it / 4 },
+                            animationSpec = tween(250, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(200))
+                    }
+                },
+                popExitTransition = {
+                    if (reduceMotion) fadeOut(animationSpec = tween(140)) else slideOutHorizontally(
+                        targetOffsetX = { it },
+                        animationSpec = tween(160, easing = FastOutLinearInEasing)
+                    ) + fadeOut(animationSpec = tween(140))
+                }
+            ) {
+                com.euthopiar.ui.settings.pages.AddonManagerScreen(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(
                 route = "settings/integrations",
                 enterTransition = {
                     if (reduceMotion) fadeIn(animationSpec = tween(180)) else slideInHorizontally(
@@ -1619,7 +1629,7 @@ fun AppNavHost(
             }
         }
 
-                                if (showBottomNav && !isBottomNavDockedBelowBanner) {
+                                if (showBottomNav) {
                                     FloatingNavbar(
                                         currentRoute = currentRoute,
                                         style = navbarStyle,
@@ -1630,7 +1640,7 @@ fun AppNavHost(
                                     )
                                 }
 
-                                val targetSnackbarPadding = if (showBottomNav && !isBottomNavDockedBelowBanner && navbarVisible.value) {
+                                val targetSnackbarPadding = if (showBottomNav && navbarVisible.value) {
                                     94.dp
                                 } else {
                                     Dimens.spacing16
@@ -1650,46 +1660,6 @@ fun AppNavHost(
                                     hostState = snackbarHostState,
                                     bottomPadding = snackbarBottomPadding
                                 )
-                            }
-
-                            val activeBannerAdUnitId = resolvedBannerConfig.adUnitId
-                            if (isRouteAndConfigEligible && activeBannerAdUnitId != null) {
-                                com.euthopiar.ui.components.BottomBannerAd(
-                                    adUnitId = activeBannerAdUnitId,
-                                    isSdkInitialized = isAdSdkInitialized,
-                                    isVisuallyHidden = shouldHideBannerTemporarily,
-                                    isAmoled = isAmoledMode,
-                                    onLoadedHeightChanged = { measuredHeight ->
-                                        bannerLoadedHeight = measuredHeight
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(
-                                            if (!showBottomNav && isBannerVisibleInLayout) {
-                                                Modifier.navigationBarsPadding()
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                )
-                            }
-
-                            if (isBottomNavDockedBelowBanner) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(if (isAmoledMode) Color.Black else Color(0xFF070709)),
-                                    contentAlignment = Alignment.BottomCenter
-                                ) {
-                                    FloatingNavbar(
-                                        currentRoute = currentRoute,
-                                        style = navbarStyle,
-                                        onTabSelected = handleTabSelected,
-                                        onTabReselected = handleTabReselected,
-                                        isVisible = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
                             }
                         }
     }

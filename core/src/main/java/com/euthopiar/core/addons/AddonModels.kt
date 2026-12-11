@@ -111,7 +111,12 @@ data class ManagedAddon(
     val userSetName: String? = null,
     val enabled: Boolean = true,
     val isRefreshing: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val priority: Int = 100,
+    val installedAtMs: Long = 0L,
+    val lastSuccessfulConnectionMs: Long? = null,
+    val enabledResources: Set<String> = emptySet(),
+    val isVerified: Boolean = false
 ) {
     val isActive: Boolean
         get() = enabled && manifest != null
@@ -121,9 +126,62 @@ data class ManagedAddon(
             ?: manifest?.name
             ?: manifestUrl.substringBefore("?").substringAfterLast("/").ifBlank { "Addon" }
 
+    fun isResourceEnabled(resource: String): Boolean {
+        val norm = resource.lowercase().let { if (it == "subtitle") "subtitles" else it }
+        return enabledResources.isEmpty() || enabledResources.any {
+            val r = it.lowercase().let { s -> if (s == "subtitle") "subtitles" else s }
+            r == norm
+        }
+    }
+
+    fun supportsActiveResource(resource: String, type: String, id: String = ""): Boolean =
+        enabled && isResourceEnabled(resource) && manifest?.supportsResource(resource, type, id) == true
+
     fun streamAddonInstanceId(manifestId: String): String =
         "addon:$manifestId"
 }
+
+@Serializable
+data class AddonEcosystemSettings(
+    val connectionTimeoutMs: Long = 8_000L,
+    val autoStreamRefresh: Boolean = true,
+    val preferHindiSubtitles: Boolean = true,
+    val enabledResourceTypes: Set<String> = setOf("catalog", "meta", "stream", "subtitles"),
+    val maxConcurrentAddons: Int = 6
+) {
+    fun isGlobalResourceEnabled(resource: String): Boolean {
+        val norm = resource.lowercase().let { if (it == "subtitle") "subtitles" else it }
+        return enabledResourceTypes.any { it.equals(norm, ignoreCase = true) }
+    }
+}
+
+data class AddonInstallPreview(
+    val normalizedUrl: String,
+    val manifest: AddonManifest,
+    val isVerified: Boolean,
+    val alreadyInstalled: Boolean,
+    val warnings: List<String> = emptyList()
+)
+
+data class VerifiedAddonStoreItem(
+    val id: String,
+    val name: String,
+    val description: String,
+    val version: String,
+    val manifestUrl: String,
+    val supportedFeatures: List<String>,
+    val isVerified: Boolean = true,
+    val logoUrl: String? = null
+)
+
+data class AddonHealthReport(
+    val manifestUrl: String,
+    val addonName: String,
+    val isOnline: Boolean,
+    val latencyMs: Long,
+    val checkedAtMs: Long,
+    val errorMessage: String? = null
+)
 
 data class AddonsUiState(
     val addons: List<ManagedAddon> = emptyList(),
