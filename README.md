@@ -1,21 +1,21 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable/ic_moviehub_logo.png" width="130" alt="MOVIE HUB Logo" />
+<img src="docs/images/movie-hub-logo.jpg" width="140" alt="MOVIE HUB Logo" />
 
 # MOVIE HUB
 ### YOUR ENTERTAINMENT. ONE CINEMATIC HUB.
 
-[![Version](https://img.shields.io/badge/VERSION-v2.1.0-D4AF37?style=for-the-badge&labelColor=101010)](https://github.com/divyanshupandey0/movie-hub/releases/latest)
-[![Platform](https://img.shields.io/badge/PLATFORM-ANDROID-D4AF37?style=for-the-badge&logo=android&logoColor=D4AF37&labelColor=101010)](https://github.com/divyanshupandey0/movie-hub)
-[![Language](https://img.shields.io/badge/LANGUAGE-KOTLIN-D4AF37?style=for-the-badge&logo=kotlin&logoColor=D4AF37&labelColor=101010)](https://kotlinlang.org)
-[![UI](https://img.shields.io/badge/UI-JETPACK_COMPOSE-D4AF37?style=for-the-badge&labelColor=101010)](https://developer.android.com/jetpack/compose)
-[![Status](https://img.shields.io/badge/STATUS-ACTIVE-D4AF37?style=for-the-badge&labelColor=101010)](https://github.com/divyanshupandey0/movie-hub)
+[![Version](https://img.shields.io/badge/VERSION-v2.1.0-E50914?style=for-the-badge&labelColor=0A0A0A)](https://github.com/divyanshupandey0/movie-hub/releases/latest)
+[![Platform](https://img.shields.io/badge/PLATFORM-ANDROID-E50914?style=for-the-badge&logo=android&logoColor=E50914&labelColor=0A0A0A)](https://github.com/divyanshupandey0/movie-hub)
+[![Language](https://img.shields.io/badge/LANGUAGE-KOTLIN-E50914?style=for-the-badge&logo=kotlin&logoColor=E50914&labelColor=0A0A0A)](https://kotlinlang.org)
+[![UI](https://img.shields.io/badge/UI-JETPACK_COMPOSE-E50914?style=for-the-badge&labelColor=0A0A0A)](https://developer.android.com/jetpack/compose)
+[![Status](https://img.shields.io/badge/STATUS-ACTIVE-E50914?style=for-the-badge&labelColor=0A0A0A)](https://github.com/divyanshupandey0/movie-hub)
 
 **A Next-Generation Open-Source Entertainment & Streaming Client for Android**
 
 *Discover. Stream. Personalize.*
 
-[⬇️ DOWNLOAD LATEST APK](https://github.com/divyanshupandey0/movie-hub/releases/latest) · [💬 TELEGRAM COMMUNITY](https://t.me/movie_hub_officialll) · [📦 REPOSITORY](https://github.com/divyanshupandey0/movie-hub)
+[⬇️ DOWNLOAD LATEST APK](https://github.com/divyanshupandey0/movie-hub/releases/latest) · [🌐 OFFICIAL WEBSITE](https://moviehubin.vercel.app/) · [💬 TELEGRAM COMMUNITY](https://t.me/movie_hub_officialll) · [📦 REPOSITORY](https://github.com/divyanshupandey0/movie-hub)
 
 </div>
 
@@ -23,35 +23,35 @@
 
 ## ✦ ABOUT MOVIE HUB
 
-**MOVIE HUB** is a high-performance Android entertainment application designed to deliver an elevated, cinematic media discovery and playback experience. Built with modern Android architecture using **Kotlin** and **Jetpack Compose**, MOVIE HUB unifies movie catalogs, TV series tracking, smart search filtering, modular scraper integrations, and intelligent audio selection into one seamless interface.
+**MOVIE HUB** is a high-performance Android entertainment application designed to deliver an elevated, cinematic media discovery and playback experience. Built with modern Android architecture using **Kotlin** and **Jetpack Compose**, MOVIE HUB unifies movie catalogs, TV series tracking, smart search filtering, a Stremio-compatible third-party add-on ecosystem, and intelligent audio selection into one seamless interface.
 
 ### Highlights
-- 🎨 **Cinematic UI/UX:** Sleek dark-mode aesthetic with custom gold accents, fluid transitions, and ergonomic navigation.
+- 🎨 **Cinematic Black & Red UI/UX:** Sleek dark-mode aesthetic with crisp red accents, fluid transitions, and floating glassmorphic navigation.
 - 🔊 **Intelligent Hindi Audio Auto-Selection:** Automatically detects and switches to Hindi audio tracks for movies and series whenever available, falling back gracefully to original audio.
-- ⚡ **Enhanced Media Playback:** Powered by an optimized ExoPlayer engine with instant seek, forward-skip stability, and resume progress tracking.
+- ⚡ **Enhanced Media3 / ExoPlayer Playback:** Powered by an optimized Media3 ExoPlayer engine with instant seek, forward-skip stability, adaptive buffering, and resume progress tracking.
 - 🔍 **Smart Discovery:** Deep filtering by categories, genres, release years, and daily trending leaderboards.
-- 🔌 **Extensible Plugin Ecosystem:** Modular architecture supporting custom third-party scrapers, repositories, and real-time tester tools.
+- 🔌 **Universal Add-on Ecosystem:** Modular architecture supporting Stremio-compatible third-party add-ons, custom repositories, and parallel source discovery.
 - ☁️ **Cloud Synchronization:** Google Cloud Sync support to preserve continue-watching history, playlists, and settings across devices.
 
 ---
 
 ## ◈ SCREENSHOT GALLERY
 
-Explore the interface and core features of MOVIE HUB:
+Explore the interface and core features of **MOVIE HUB**:
 
 <div align="center">
 
-| 1. Home Screen | 2. Movie Details | 3. Movies & Series |
+| Home Screen | Movie & Series Details | Search & Trending |
 | :---: | :---: | :---: |
-| <img src="screenshots/home.jpg.jpeg" width="250" alt="Home Screen" /> | <img src="screenshots/details.jpg.jpeg" width="250" alt="Movie Details" /> | <img src="screenshots/libary.jpg.jpeg" width="250" alt="Movies & Series" /> |
-| *Spotlight banner & Top 10 today* | *Synopsis, ratings & cast info* | *Library, saved titles & playlists* |
+| <img src="docs/images/home-screen.jpg" width="230" alt="MOVIE HUB Home Screen" /> | <img src="docs/images/details-screen.jpg" width="230" alt="MOVIE HUB Movie Details" /> | <img src="docs/images/search-screen.jpg" width="230" alt="MOVIE HUB Search Screen" /> |
+| *Hero spotlight & recently added* | *Ratings, synopsis & cast info* | *Trending today & multi-filter search* |
 
 <br/>
 
-| 4. Video Player & Playback | 5. Settings & Profile | 6. Plugin Repository & Discovery |
-| :---: | :---: | :---: |
-| <img src="screenshots/details.jpg.jpeg" width="250" alt="Video Player & Playback" /> | <img src="screenshots/setting.jpg.jpeg" width="250" alt="Settings & Profile" /> | <img src="screenshots/search.jpg.jpeg" width="250" alt="Plugin Repository & Discovery" /> |
-| *Resume tracking & stream launcher* | *Playback tuning & Cloud sync* | *Scraper sources, genres & search* |
+| Personal Library | Settings & Add-on Manager |
+| :---: | :---: |
+| <img src="docs/images/library-screen.jpg" width="230" alt="MOVIE HUB Library Screen" /> | <img src="docs/images/settings-screen.jpg" width="230" alt="MOVIE HUB Settings Screen" /> |
+| *Saved titles, downloads & playlists* | *Playback, Add-on Manager & Cloud Sync* |
 
 </div>
 
@@ -61,68 +61,35 @@ Explore the interface and core features of MOVIE HUB:
 
 #### 1. Home Screen
 The **Home Screen** offers a curated entertainment experience featuring:
-- Hero spotlight carousel showcasing featured titles with immediate Play and Details actions.
+- Hero spotlight carousel showcasing featured titles with immediate **Play** and **Details** actions.
 - Categorized quick filters to switch between **All**, **Movies**, and **TV Shows**.
-- Daily-updated **Top 10 Today** leaderboard highlighting the most watched releases.
+- **Recently Added Movies** and curated discovery rows.
 - Floating glassmorphic bottom navigation for rapid access across the entire app.
 
-<p align="center">
-  <img src="screenshots/home.jpg.jpeg" width="360" alt="MOVIE HUB Home Screen" />
-</p>
+#### 2. Movie & Series Details
+The **Details** screen provides comprehensive title information with an immersive visual layout:
+- High-definition backdrop artwork and clean title typography.
+- Real-time rating badges including **IMDb** scores, **Rotten Tomatoes** percentages, HD availability, and age ratings.
+- Interactive quick controls: **Play / Resume**, **Watchlist**, **Playlist**, **Download**, **Share**, and **Trailer**.
+- Detailed storyline synopsis, **Cast & Crew** profiles, and **More Like This** recommendations.
 
-#### 2. Movie Details
-The **Movie Details** screen provides comprehensive title information with an immersive visual layout:
-- High-definition backdrop artwork and official title typography.
-- Real-time rating badges including **IMDb** scores, **Rotten Tomatoes** percentages, HD availability, and age ratings (PG-13 / R).
-- Interactive quick controls: **Resume** with exact minutes remaining, **Watchlist**, **Playlist**, **Download**, **Share**, and **Trailer**.
-- Detailed storyline synopsis, comprehensive **Cast & Crew** profiles, and intelligent "More Like This" recommendations.
+#### 3. Search & Trending
+The **Search** screen delivers fast multi-source discovery:
+- Instant search across movies, TV series, and anime.
+- Multi-criteria filters for **Type**, **Genre**, and **Release Year**.
+- Daily **Trending Today** leaderboard with ranked entries.
 
-<p align="center">
-  <img src="screenshots/details.jpg.jpeg" width="360" alt="MOVIE HUB Movie Details" />
-</p>
-
-#### 3. Movies & Series (Library)
+#### 4. Personal Library
 The **Library** hub keeps all your entertainment organized in one place:
-- Dedicated navigation tabs: **Saved**, **Downloads**, and **Playlists**.
-- Simple, distraction-free interface to manage your personal watch collection.
-- Quick "Explore titles" action for instant discovery when building new watchlists.
+- Dedicated tabs for **Downloads**, **Saved**, and **Playlists**.
+- Distraction-free interface with quick **Explore titles** navigation.
 
-<p align="center">
-  <img src="screenshots/libary.jpg.jpeg" width="360" alt="MOVIE HUB Movies and Series Library" />
-</p>
-
-#### 4. Video Player
-The integrated **Video Player** engine is engineered for uninterrupted, premium playback:
-- **Smart Hindi Audio Selection:** Intelligent track analyzer automatically switches audio to Hindi if present in multi-audio streams.
-- **Flawless Seeking:** Fixed forward-skip and backward-seek bugs with no playback resets or desynchronization.
-- **Resume Playback:** Accurately tracks watch history and remaining runtime across sessions.
-- **Playback Customization:** Configurable buffer sizes, video quality toggles, subtitle styling, and auto-skip options via settings.
-
-<p align="center">
-  <img src="screenshots/details.jpg.jpeg" width="360" alt="MOVIE HUB Playback & Stream Launcher" />
-</p>
-
-#### 5. Settings
-The **Settings** screen puts full control into your hands with a dark & gold control center:
-- **User Profile Management:** Account management for primary and guest profiles (AYUSH).
+#### 5. Settings & Add-on Manager
+The **Settings** screen puts full control into your hands:
+- **User Profile Management:** Account switching and guest-friendly browsing.
 - **Google Cloud Sync:** Back up and synchronize continue-watching state, watchlists, playlists, and preferences.
-- **General Preferences:** Customize playback behaviors (quality, auto-skip, buffer sizes, captions) and appearance (card scaling, layout styles).
-- **Data & Backups:** Easy cache clearing and configuration export.
-
-<p align="center">
-  <img src="screenshots/setting.jpg.jpeg" width="360" alt="MOVIE HUB Settings Screen" />
-</p>
-
-#### 6. Plugin Repository & Scrapers
-The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
-- **Plugins & Scrapers Hub:** Add, remove, update, and toggle custom third-party scrapers and repositories.
-- **Live Scraper Tester:** Built-in diagnostic tool to test scrapers and source endpoints in real time.
-- **Multi-Source Search & Aggregation:** Search across movies, TV series, and anime with multi-criteria filters (type, genre, release year).
-- **Third-Party Integrations:** Connect seamlessly with **Trakt**, **Simkl**, **Real-Debrid**, and **AllDebrid** for enhanced metadata and premium debrid stream resolving.
-
-<p align="center">
-  <img src="screenshots/search.jpg.jpeg" width="360" alt="MOVIE HUB Search & Scraper Discovery" />
-</p>
+- **Add-on Manager:** Install, enable, disable, and manage Stremio-compatible third-party add-ons.
+- **General & Advanced:** Customize playback quality, auto-skip, buffer sizes, captions, appearance, and cache.
 
 ---
 
@@ -132,10 +99,10 @@ The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
 |:---:|:---|:---|
 | 🎬 | **Movies & TV Series** | Access extensive catalogs with rich metadata, posters, and cast info |
 | 🔊 | **Hindi Audio Auto-Select** | Automatically plays Hindi audio when available; preserves default stream otherwise |
-| ⏯️ | **ExoPlayer Streaming** | Smooth playback with precise forward-seek, resume tracking, and zero buffering lag |
-| 🔥 | **Trending & Top 10** | Discover what's popular daily with dynamic ranking badges |
+| ⏯️ | **Media3 / ExoPlayer** | Smooth playback with precise forward-seek, resume tracking, and adaptive buffering |
+| 🔥 | **Trending & Recent Releases** | Discover what's popular daily with accurate release-date filtering |
 | 🔍 | **Smart Multi-Filter Search** | Filter by title, type (movie/series/anime), genre, and release year |
-| 🔌 | **Modular Plugin Engine** | Expand sources with custom scraper repositories and live scraper diagnostics |
+| 🔌 | **Universal Add-on Engine** | Expand sources with Stremio-compatible add-ons and parallel discovery |
 | ☁️ | **Google Cloud Sync** | Synchronize watchlists, continue-watching progress, and settings |
 | 🔗 | **Debrid & Tracker Support** | Native support for Trakt, Simkl, Real-Debrid, and AllDebrid |
 | 🔄 | **Automatic GitHub Updates** | Check and install the latest official APK directly inside the app |
@@ -148,7 +115,7 @@ The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
 
 ### EXPERIENCE CINEMA ON YOUR ANDROID DEVICE.
 
-[![DOWNLOAD LATEST APK](https://img.shields.io/badge/DOWNLOAD_LATEST_APK-D4AF37?style=for-the-badge&logo=android&logoColor=black&labelColor=101010)](https://github.com/divyanshupandey0/movie-hub/releases/latest)
+[![DOWNLOAD LATEST APK](https://img.shields.io/badge/DOWNLOAD_LATEST_APK-E50914?style=for-the-badge&logo=android&logoColor=white&labelColor=0A0A0A)](https://github.com/divyanshupandey0/movie-hub/releases/latest)
 
 **Official MOVIE HUB GitHub Releases**  
 [View All Releases & Changelogs](https://github.com/divyanshupandey0/movie-hub/releases)
@@ -157,7 +124,7 @@ The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
 
 ### Step-by-Step Installation
 
-1. **Download APK:** Get the latest `MOVIE-HUB-v1.1.2.apk` from the [GitHub Releases](https://github.com/divyanshupandey0/movie-hub/releases/latest) page.
+1. **Download APK:** Get the latest `MOVIE-HUB-v2.1.0.apk` from the [GitHub Releases](https://github.com/divyanshupandey0/movie-hub/releases/latest) page or [moviehubin.vercel.app](https://moviehubin.vercel.app/).
 2. **Open File:** Tap the downloaded APK in your notification drawer or Downloads folder.
 3. **Allow Installation:** If prompted by Android, enable *"Install unknown apps"* for your browser or file manager.
 4. **Install:** Tap **Install** and wait for the package installer to finish.
@@ -176,6 +143,7 @@ The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
 - **Media Engine:** [AndroidX Media3 / ExoPlayer](https://developer.android.com/media/media3)
 - **Asynchronous Flow:** Kotlin Coroutines & StateFlow
 - **Networking:** Ktor & OkHttp with custom scraper decoders
+- **Backend & Sync:** Firebase (Firestore, Remote Config, Auth, Crashlytics) & Supabase
 - **Local Persistence:** Room Database & Jetpack DataStore Preferences
 - **Update System:** GitHub Releases API client with automated version comparison
 
@@ -192,13 +160,13 @@ The **Ecosystem & Plugins** engine gives MOVIE HUB its unmatched modular power:
 
 <br/>
 
-[![GITHUB](https://img.shields.io/badge/GITHUB-AYUSH-D4AF37?style=for-the-badge&logo=github&logoColor=white&labelColor=101010)](https://github.com/divyanshupandey0)
+[![GITHUB](https://img.shields.io/badge/GITHUB-AYUSH-E50914?style=for-the-badge&logo=github&logoColor=white&labelColor=0A0A0A)](https://github.com/divyanshupandey0)
 &nbsp;
-[![INSTAGRAM](https://img.shields.io/badge/INSTAGRAM-FOLLOW-D4AF37?style=for-the-badge&logo=instagram&logoColor=white&labelColor=101010)](https://www.instagram.com/divyanshu.pandeyy01?mdxt=Z3YydDFsdjkwcnFu)
+[![INSTAGRAM](https://img.shields.io/badge/INSTAGRAM-FOLLOW-E50914?style=for-the-badge&logo=instagram&logoColor=white&labelColor=0A0A0A)](https://www.instagram.com/divyanshu.pandeyy01?mdxt=Z3YydDFsdjkwcnFu)
 &nbsp;
-[![TELEGRAM](https://img.shields.io/badge/TELEGRAM-JOIN-D4AF37?style=for-the-badge&logo=telegram&logoColor=white&labelColor=101010)](https://t.me/movie_hub_officialll)
+[![TELEGRAM](https://img.shields.io/badge/TELEGRAM-JOIN-E50914?style=for-the-badge&logo=telegram&logoColor=white&labelColor=0A0A0A)](https://t.me/movie_hub_officialll)
 &nbsp;
-[![SNAPCHAT](https://img.shields.io/badge/SNAPCHAT-ADD-D4AF37?style=for-the-badge&logo=snapchat&logoColor=white&labelColor=101010)](https://www.snapchat.com/add/iim.ayushh01?share_id=pRLKmueNDYA&locale=en-IN)
+[![SNAPCHAT](https://img.shields.io/badge/SNAPCHAT-ADD-E50914?style=for-the-badge&logo=snapchat&logoColor=white&labelColor=0A0A0A)](https://www.snapchat.com/add/iim.ayushh01?share_id=pRLKmueNDYA&locale=en-IN)
 
 </div>
 
