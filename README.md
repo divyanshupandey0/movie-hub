@@ -160,7 +160,7 @@ The **Settings** screen puts full control into your hands:
 
 <br/>
 
-[![GITHUB](https://img.shields.io/badge/GITHUB-DIVYANSHU PANDEY-E50914?style=for-the-badge&logo=github&logoColor=white&labelColor=0A0A0A)](https://github.com/divyanshupandey0)
+[![GITHUB](https://img.shields.io/badge/GITHUB-DIVYANSHU-PANDEY-E50914?style=for-the-badge&logo=github&logoColor=white&labelColor=0A0A0A)](https://github.com/divyanshupandey0)
 &nbsp;
 [![INSTAGRAM](https://img.shields.io/badge/INSTAGRAM-FOLLOW-E50914?style=for-the-badge&logo=instagram&logoColor=white&labelColor=0A0A0A)](https://www.instagram.com/divyanshu.pandeyy01?mdxt=Z3YydDFsdjkwcnFu)
 &nbsp;
