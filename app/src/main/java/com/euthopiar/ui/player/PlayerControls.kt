@@ -387,7 +387,7 @@ fun PlayerTopBar(
                     }
                 }
 
-                // Subtitle: year / S1 · E4 + server + quality
+                // Subtitle: year / S1 · E4 + quality (hide streaming source/provider name)
                 val metaParts = mutableListOf<String>()
                 if (isTvSeries) {
                     val s = seasonNumber ?: 1
@@ -396,11 +396,6 @@ fun PlayerTopBar(
                 }
                 if (!subtitle.isNullOrBlank() && !metaParts.contains(subtitle)) {
                     metaParts.add(subtitle)
-                }
-                selectedServer?.serverName?.let { sName ->
-                    if (sName.isNotBlank() && !metaParts.contains(sName)) {
-                        metaParts.add("Via $sName")
-                    }
                 }
                 selectedServer?.resolutionLabel?.let { res ->
                     if (res.isNotBlank()) metaParts.add(res)
