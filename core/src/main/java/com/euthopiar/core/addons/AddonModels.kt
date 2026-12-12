@@ -163,6 +163,27 @@ data class AddonInstallPreview(
     val warnings: List<String> = emptyList()
 )
 
+enum class AddonStoreCategory(val displayName: String) {
+    MOVIE_STREAMING("Movie Streaming"),
+    TV_SERIES_STREAMING("TV Series Streaming"),
+    MOVIE_DISCOVERY("Movie Discovery"),
+    SERIES_DISCOVERY("Series Discovery"),
+    MOVIE_METADATA("Movie Metadata"),
+    SUBTITLE_PROVIDERS("Subtitle Providers"),
+    TRAILER_PROVIDERS("Trailer Providers"),
+    PUBLIC_DOMAIN_CONTENT("Public Domain Content"),
+    LEGAL_FREE_STREAMING("Legal Free Streaming"),
+    LIVE_TV("Live TV")
+}
+
+enum class AddonVerificationStage(val label: String) {
+    UNVERIFIED("Unverified"),
+    MANIFEST_REACHABLE("Manifest Reachable"),
+    API_FUNCTIONAL("API Functional"),
+    MOVIE_HUB_COMPATIBLE("Movie Hub Compatible"),
+    PLAYBACK_VERIFIED("Playback Verified")
+}
+
 data class VerifiedAddonStoreItem(
     val id: String,
     val name: String,
@@ -171,7 +192,15 @@ data class VerifiedAddonStoreItem(
     val manifestUrl: String,
     val supportedFeatures: List<String>,
     val isVerified: Boolean = true,
-    val logoUrl: String? = null
+    val logoUrl: String? = null,
+    val developer: String = "Community",
+    val category: AddonStoreCategory = AddonStoreCategory.MOVIE_STREAMING,
+    val supportedResources: List<String> = emptyList(),
+    val supportedTypes: List<String> = emptyList(),
+    val verificationStage: AddonVerificationStage = if (isVerified) AddonVerificationStage.MOVIE_HUB_COMPATIBLE else AddonVerificationStage.UNVERIFIED,
+    val sourceRepoUrl: String? = null,
+    val isFeatured: Boolean = false,
+    val isRecentlyAdded: Boolean = false
 )
 
 data class AddonHealthReport(

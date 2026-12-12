@@ -39,9 +39,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -98,6 +102,10 @@ fun AddonManagerScreen(
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
+    val filteredStoreItems by viewModel.filteredStoreItems.collectAsState()
+    val storeSearchQuery by viewModel.storeSearchQuery.collectAsState()
+    val selectedCategory by viewModel.selectedCategory.collectAsState()
+    val selectedQuickFilter by viewModel.selectedQuickFilter.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val preview by viewModel.preview.collectAsState()
     val isPreviewLoading by viewModel.isPreviewLoading.collectAsState()
@@ -188,8 +196,15 @@ fun AddonManagerScreen(
 
                 AddonManagerTab.STORE -> {
                     AddonStoreSection(
-                        storeItems = viewModel.storeItems,
+                        storeItems = filteredStoreItems,
+                        totalStoreCount = viewModel.storeItems.size,
                         installedAddons = uiState.addons,
+                        searchQuery = storeSearchQuery,
+                        onSearchQueryChange = { viewModel.setStoreSearchQuery(it) },
+                        selectedQuickFilter = selectedQuickFilter,
+                        onQuickFilterChange = { viewModel.setSelectedQuickFilter(it) },
+                        selectedCategory = selectedCategory,
+                        onCategoryChange = { viewModel.setSelectedCategory(it) },
                         onInstallStoreItem = { item ->
                             manifestInput = item.manifestUrl
                             selectedTab = AddonManagerTab.INSTALL
@@ -468,12 +483,19 @@ private fun MyAddonsSection(
 @Composable
 private fun AddonStoreSection(
     storeItems: List<com.euthopiar.core.addons.VerifiedAddonStoreItem>,
+    totalStoreCount: Int,
     installedAddons: List<ManagedAddon>,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    selectedQuickFilter: StoreQuickFilter,
+    onQuickFilterChange: (StoreQuickFilter) -> Unit,
+    selectedCategory: com.euthopiar.core.addons.AddonStoreCategory?,
+    onCategoryChange: (com.euthopiar.core.addons.AddonStoreCategory?) -> Unit,
     onInstallStoreItem: (com.euthopiar.core.addons.VerifiedAddonStoreItem) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = "ADD-ON STORE (VERIFIED DIRECTORY)",
+            text = "ADD-ON STORE ($totalStoreCount VERIFIED ADD-ONS)",
             style = TextStyle(
                 fontFamily = AppFontFamily,
                 fontSize = 11.5.sp,
@@ -482,6 +504,84 @@ private fun AddonStoreSection(
                 color = SettingsTokens.TextWhite54
             )
         )
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            placeholder = { Text("Search add-ons, developers, or features...", color = SettingsTokens.TextWhite54, fontSize = 13.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = MovieHubRed,
+                unfocusedBorderColor = CardBorder,
+                focusedContainerColor = CardSurface,
+                unfocusedContainerColor = CardSurface
+            ),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StoreQuickFilter.entries.forEach { filter ->
+                val selected = selectedQuickFilter == filter
+                FilterChip(
+                    selected = selected,
+                    onClick = { onQuickFilterChange(filter) },
+                    label = { Text(filter.label, fontSize = 11.5.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MovieHubRed.copy(alpha = 0.24f),
+                        selectedLabelColor = Color.White,
+                        containerColor = CardSurface,
+                        labelColor = SettingsTokens.TextWhite72
+                    )
+                )
+            }
+        }
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = selectedCategory == null,
+                onClick = { onCategoryChange(null) },
+                label = { Text("All Categories", fontSize = 11.sp) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color.White.copy(alpha = 0.14f),
+                    selectedLabelColor = Color.White,
+                    containerColor = CardSurface,
+                    labelColor = SettingsTokens.TextWhite54
+                )
+            )
+            com.euthopiar.core.addons.AddonStoreCategory.entries.forEach { category ->
+                val selected = selectedCategory == category
+                FilterChip(
+                    selected = selected,
+                    onClick = { onCategoryChange(if (selected) null else category) },
+                    label = { Text(category.displayName, fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color.White.copy(alpha = 0.14f),
+                        selectedLabelColor = Color.White,
+                        containerColor = CardSurface,
+                        labelColor = SettingsTokens.TextWhite54
+                    )
+                )
+            }
+        }
+
+        if (storeItems.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardSurface)
+                    .border(0.75.dp, CardBorder, RoundedCornerShape(14.dp))
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("No matching add-ons", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("Try clearing your search or selecting another category.", color = SettingsTokens.TextWhite54, fontSize = 12.sp)
+            }
+        }
 
         storeItems.forEach { item ->
             val isInstalled = installedAddons.any {
@@ -493,7 +593,7 @@ private fun AddonStoreSection(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(CardSurface)
-                    .border(0.75.dp, CardBorder, RoundedCornerShape(14.dp))
+                    .border(0.75.dp, if (item.isFeatured) MovieHubRed.copy(alpha = 0.45f) else CardBorder, RoundedCornerShape(14.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -521,7 +621,10 @@ private fun AddonStoreSection(
                                 Text(item.name, style = TextStyle(fontFamily = AppFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White))
                                 AddonTrustBadge(isVerified = item.isVerified)
                             }
-                            Text("v${item.version}", style = TextStyle(fontFamily = AppFontFamily, fontSize = 11.5.sp, color = SettingsTokens.TextWhite54))
+                            Text(
+                                "v${item.version} · ${item.developer} · ${item.category.displayName}",
+                                style = TextStyle(fontFamily = AppFontFamily, fontSize = 11.5.sp, color = SettingsTokens.TextWhite54)
+                            )
                         }
                     }
                     if (isInstalled) {

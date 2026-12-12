@@ -8,13 +8,25 @@ import com.euthopiar.core.addons.AddonHealthReport
 import com.euthopiar.core.addons.AddonInstallPreview
 import com.euthopiar.core.addons.AddonInstallationManager
 import com.euthopiar.core.addons.AddonManager
+import com.euthopiar.core.addons.AddonStoreCategory
 import com.euthopiar.core.addons.AddonsUiState
 import com.euthopiar.core.addons.ManagedAddon
 import com.euthopiar.core.addons.VerifiedAddonStoreItem
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+enum class StoreQuickFilter(val label: String) {
+    ALL("All"),
+    FEATURED("Featured"),
+    VERIFIED("Verified"),
+    RECENTLY_ADDED("Recently Added"),
+    INSTALLED("Installed")
+}
 
 class AddonManagerViewModel(application: Application) : AndroidViewModel(application) {
     private val manager = AddonManager.getInstance(application)
@@ -23,6 +35,57 @@ class AddonManagerViewModel(application: Application) : AndroidViewModel(applica
     val uiState: StateFlow<AddonsUiState> = repository.uiState
     val settings: StateFlow<AddonEcosystemSettings> = repository.settings
     val storeItems: List<VerifiedAddonStoreItem> = AddonInstallationManager.VERIFIED_ADDON_STORE
+
+    private val _storeSearchQuery = MutableStateFlow("")
+    val storeSearchQuery: StateFlow<String> = _storeSearchQuery.asStateFlow()
+
+    private val _selectedCategory = MutableStateFlow<AddonStoreCategory?>(null)
+    val selectedCategory: StateFlow<AddonStoreCategory?> = _selectedCategory.asStateFlow()
+
+    private val _selectedQuickFilter = MutableStateFlow(StoreQuickFilter.ALL)
+    val selectedQuickFilter: StateFlow<StoreQuickFilter> = _selectedQuickFilter.asStateFlow()
+
+    val filteredStoreItems: StateFlow<List<VerifiedAddonStoreItem>> = combine(
+        _storeSearchQuery,
+        _selectedCategory,
+        _selectedQuickFilter,
+        uiState
+    ) { query, category, quickFilter, state ->
+        val installedUrls = state.addons.map { it.manifestUrl.lowercase() }.toSet()
+        val installedIds = state.addons.mapNotNull { it.manifest?.id?.lowercase() }.toSet()
+        val q = query.trim().lowercase()
+        storeItems.filter { item ->
+            val matchesQuery = q.isBlank() ||
+                item.name.lowercase().contains(q) ||
+                item.description.lowercase().contains(q) ||
+                item.developer.lowercase().contains(q) ||
+                item.category.displayName.lowercase().contains(q) ||
+                item.supportedFeatures.any { it.lowercase().contains(q) }
+            val matchesCategory = category == null || item.category == category
+            val isInstalled = installedUrls.contains(item.manifestUrl.lowercase()) ||
+                installedIds.contains(item.id.lowercase())
+            val matchesQuick = when (quickFilter) {
+                StoreQuickFilter.ALL -> true
+                StoreQuickFilter.FEATURED -> item.isFeatured
+                StoreQuickFilter.VERIFIED -> item.isVerified
+                StoreQuickFilter.RECENTLY_ADDED -> item.isRecentlyAdded
+                StoreQuickFilter.INSTALLED -> isInstalled
+            }
+            matchesQuery && matchesCategory && matchesQuick
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), storeItems)
+
+    fun setStoreSearchQuery(query: String) {
+        _storeSearchQuery.value = query
+    }
+
+    fun setSelectedCategory(category: AddonStoreCategory?) {
+        _selectedCategory.value = category
+    }
+
+    fun setSelectedQuickFilter(filter: StoreQuickFilter) {
+        _selectedQuickFilter.value = filter
+    }
 
     private val _preview = MutableStateFlow<AddonInstallPreview?>(null)
     val preview: StateFlow<AddonInstallPreview?> = _preview.asStateFlow()

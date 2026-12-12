@@ -107,7 +107,7 @@ data class OtaRemoteConfig(
                 "home_top_ten_title" to "Top 10 Today",
                 "home_top_ten_subtitle" to "Updated daily",
                 "home_featured_tag" to "FEATURED SPOTLIGHT",
-                "explore_screen_title" to "Find something.",
+                "explore_screen_title" to "Search",
                 "library_empty_title" to "Your library is empty",
                 "library_empty_subtitle" to "Save movies and series to build your personal collection."
             ),
