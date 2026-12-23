@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded dark obsidian badge -->
+    <path
+        android:fillColor="#141622"
+        android:pathData="M24,8 L84,8 C92.8,8 100,15.2 100,24 L100,84 C100,92.8 92.8,100 84,100 L24,100 C15.2,100 8,92.8 8,84 L8,24 C8,15.2 15.2,8 24,8 Z" />
+    <!-- Outer cinema frame -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M28,26 L80,26 C84.4,26 88,29.6 88,34 L88,74 C88,78.4 84.4,82 80,82 L28,82 C23.6,82 20,78.4 20,74 L20,34 C20,29.6 23.6,26 28,26 Z" />
+    <!-- Inner dark screen -->
+    <path
+        android:fillColor="#090A10"
+        android:pathData="M30,31 L78,31 C80.8,31 83,33.2 83,36 L83,72 C83,74.8 80.8,77 78,77 L30,77 C27.2,77 25,74.8 25,72 L25,36 C25,33.2 27.2,31 30,31 Z" />
+    <!-- Film sprocket accents -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M29,35 h4 v4 h-4 z M29,45 h4 v4 h-4 z M29,59 h4 v4 h-4 z M29,69 h4 v4 h-4 z M75,35 h4 v4 h-4 z M75,45 h4 v4 h-4 z M75,59 h4 v4 h-4 z M75,69 h4 v4 h-4 z" />
+    <!-- Central Play Triangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,40 L69,54 L46,68 Z" />
+    <!-- Accent highlight bar -->
+    <path
+        android:fillColor="#FF8C00"
+        android:pathData="M43,72 L65,72 C66.1,72 67,72.9 67,74 C67,75.1 66.1,76 65,76 L43,76 C41.9,76 41,75.1 41,74 C41,72.9 41.9,72 43,72 Z" />
+</vector>

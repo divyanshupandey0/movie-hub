@@ -1,0 +1,7 @@
+{
+  "versionName": "4.10",
+  "versionCode": 15,
+  "forceUpdate": false,
+  "changelog": "• Fix download\n• Fix MovieBox 15 min video\n• Improve MovieBox provider",
+  "downloadUrl": ""
+}

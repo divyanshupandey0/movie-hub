@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer cinema frame -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M30,28 L78,28 C82.4,28 86,31.6 86,36 L86,72 C86,76.4 82.4,80 78,80 L30,80 C25.6,80 22,76.4 22,72 L22,36 C22,31.6 25.6,28 30,28 Z" />
+    <!-- Inner dark screen -->
+    <path
+        android:fillColor="#12131C"
+        android:pathData="M32,33 L76,33 C78.8,33 81,35.2 81,38 L81,70 C81,72.8 78.8,75 76,75 L32,75 C29.2,75 27,72.8 27,70 L27,38 C27,35.2 29.2,33 32,33 Z" />
+    <!-- Film sprocket accents -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M31,37 h4 v4 h-4 z M31,46 h4 v4 h-4 z M31,58 h4 v4 h-4 z M31,67 h4 v4 h-4 z M73,37 h4 v4 h-4 z M73,46 h4 v4 h-4 z M73,58 h4 v4 h-4 z M73,67 h4 v4 h-4 z" />
+    <!-- Central Play Triangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47,42 L68,54 L47,66 Z" />
+    <!-- Accent highlight bar -->
+    <path
+        android:fillColor="#FF8C00"
+        android:pathData="M44,71 L64,71 C65.1,71 66,71.9 66,73 C66,74.1 65.1,75 64,75 L44,75 C42.9,75 42,74.1 42,73 C42,71.9 42.9,71 44,71 Z" />
+</vector>
